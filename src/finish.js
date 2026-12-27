@@ -35,9 +35,7 @@ fn ggx(n:vec3f,L:vec3f,V:vec3f,rough:f32,f0:vec3f)->vec3f{
 }
 // Diffuse illumination is already baked with shadowing. Only integrate the
 // finite source highlight here, modulated by measured lamp irradiance.
-fn roomSpec(P:vec3f,N:vec3f,V:vec3f,r:f32,F:vec3f,indirect:vec3f)->vec3f{
- if(f.options.y<.01||r>.84||luma(indirect)<.001){return vec3f(0.);}
- let xy=vec2u(clamp(floor(vec2f(P.x,-P.y)),vec2f(0.),vec2f(11.,12.)));
+fn cellSpec(xy:vec2u,P:vec3f,N:vec3f,V:vec3f,r:f32,F:vec3f)->vec3f{
  let index=5u*(xy.x+12u*xy.y);
  var sum=vec3f(0.);
  let reflectV=reflect(-V,N);
@@ -51,11 +49,33 @@ fn roomSpec(P:vec3f,N:vec3f,V:vec3f,r:f32,F:vec3f,indirect:vec3f)->vec3f{
    let correction=reflectV*max(.0,dot(reflectV,delta))-delta;
    let l=evenUnit(delta+correction*min(.73,rad/max(length(correction),.01)));
    let falloff=(1.-smoothstep(5.6,17.5,d2))/(.11+d2);
-   let visibility=smoothstep(.0002,.041,luma(indirect));
-   let power=lamp.tint.w*.031*falloff*visibility;
+   let power=lamp.tint.w*.031*falloff;
    sum+=lamp.tint.xyz*power*ggx(N,l,V,alpha,F);
  }
- return min(sum,vec3f(3.8))*f.options.y;
+ return sum;
+}
+// Nearest-emitter lists are stored at the centres of metre-wide cells.
+// Never switch lists abruptly on a continuous surface. Most fragments
+// sample one list. Only a narrow overlap needs the neighbouring cells.
+fn roomSpec(P:vec3f,N:vec3f,V:vec3f,r:f32,F:vec3f,indirect:vec3f)->vec3f{
+ let e=luma(indirect);
+ if(f.options.y<.01||r>=.86||e<.0002){return vec3f(0.);}
+ let xy=clamp(vec2f(P.x,-P.y),vec2f(.5),vec2f(11.5,12.5));
+ let at=vec2u(xy);
+ let d=fract(xy)-.5;
+ let w=.5*smoothstep(vec2f(.30),vec2f(.5),abs(d));
+ var sum=cellSpec(at,P,N,V,r,F);
+ if(w.x+w.y>0.){
+   let other=vec2u(vec2i(at)+select(vec2i(-1),vec2i(1),d>vec2f(0.)));
+   if(w.x>0.){sum=mix(sum,cellSpec(vec2u(other.x,at.y),P,N,V,r,F),w.x);}
+   if(w.y>0.){
+     var row=cellSpec(vec2u(at.x,other.y),P,N,V,r,F);
+     if(w.x>0.){row=mix(row,cellSpec(other,P,N,V,r,F),w.x);}
+     sum=mix(sum,row,w.y);
+   }
+ }
+ let visibility=smoothstep(.0002,.041,e)*(1.-smoothstep(.78,.86,r));
+ return min(sum*visibility,vec3f(3.8))*f.options.y;
 }
 struct Coat{rgb:vec3f,n:vec3f,tr:vec3f,rough:f32,shine:f32}
 fn finish(flags:u32,p:vec3f,n:vec3f,dir:vec3f,uv:vec2f,size:f32,c:vec3f,r:f32)->Coat{
@@ -101,8 +121,11 @@ fn finish(flags:u32,p:vec3f,n:vec3f,dir:vec3f,uv:vec2f,size:f32,c:vec3f,r:f32)->
     shine=.759;
     base*=1.+pores.x*.059*d;
   }else if(plaster){
-    delta+=vec2f(fleck(pt*593.),fleck(pt*428.13))*.032*roll;
-    base*=1.+.008*fleck(pt*5.83);
+    let paint=1.-smoothstep(.00032,.00155,size);
+    delta=(delta*.24+vec2f(fleck(pt*539.),fleck(pt*483.13))*.004)*paint;
+    base=c*(1.+.003*fleck(pt*5.6)+.005*fibers*paint);
+    rough=clamp(r+.009*patina,.74,.94);
+    shine=.55;
   }else if(grain){
     let rnd=fleck(uv*vec2f(17.,442.));
     let d=1.-smoothstep(.001,.009,size);

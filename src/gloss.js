@@ -40,7 +40,9 @@ fn meter(@builtin(local_invocation_id) position:vec3u, @builtin(local_invocation
  }
  if(idx==0u){
    let sum=sums[0];
-   let goal=clamp((-2.36-sum.x/max(sum.y,.01))*.31,-.35,.39);
+   // Small exposure corrections prevent a white cupboard, a dark door
+   // or a bright window entering the frame from dimming the whole room.
+   let goal=clamp((-2.29-sum.x/max(sum.y,.01))*.17,-.145,.29);
    let computed=clamp(sum.w/max(sum.z,.002),.21,26.);
    let focus=select(select(12.,computed,sum.w>1.),f.optical.z,f.optical.z>.02);
    let instant=f.optical.y>.5||state.z<.01||f.camera.w<.5;
@@ -97,7 +99,10 @@ struct RayFinish{layers:vec4f, tint:vec4f, base:vec4f, gloss:vec4f}
 @group(0) @binding(26) var colorCloth:texture_2d_array<f32>;
 @group(0) @binding(27) var<storage,read> sunlight:array<vec4u>;
 fn uvScale(m:vec4u)->f32{return f32(1u<<((m.x>>26u)&31u));}
-fn materialOf(m:vec4u)->u32{return (m.x>>16u)&1023u;}
+fn materialOf(m:vec4u)->u32{
+ let id=(m.x>>16u)&1023u;
+ return select(id,28u,id>=256u);
+}
 fn hitUV(m:vec4u,b:vec3f)->vec2f{
   return unpack2x16unorm(m.y)+(unpack2x16snorm(m.z)*b.y+unpack2x16snorm(m.w)*b.z)*uvScale(m);
 }
@@ -125,6 +130,7 @@ fn coneWidth(distance:f32,travel:f32,r:f32)->f32{
 }
 fn hitColor(uv:vec2f,mid:u32,footprint:f32)->vec3f{
   let mt=surfaces[mid];
+  if(mid>=192u){return mt.base.rgb;}
   let rc=rayCoats[mid];let m=rc.layers.x;
   if(m>.5){
     var col=vec3f(1.);
@@ -144,22 +150,61 @@ fn hitColor(uv:vec2f,mid:u32,footprint:f32)->vec3f{
   }
   return mt.base.rgb;
 }
+// Match the same sky, lamp and time-of-day interpolation as the eye,
+// including the occlusion at a wall edge. Each optical corner references
+// a shared 16-byte sample. The sky triple remains in the triangle itself.
+fn fieldIrradiance(skyValue:u32,index:u32)->vec4f{
+  let cell=sunlight[index];
+  let lamp=unpack4x8unorm(cell.x);
+  let u=unpack4x8unorm(cell.y);let v=unpack4x8unorm(cell.z);let w=unpack4x8unorm(cell.w);
+  let old=u.xyz*u.xyz;
+  let now=select(select(vec3f(u.w,v.xy),vec3f(v.zw,w.x),f.weather.w>1.5),w.yzw,f.weather.w>2.5);
+  let base=pow(unpack4x8unorm(skyValue).xyz,vec3f(2.222222))*2.40964;
+  let ambient=max(base*.075,base-old*f.referenceSun.rgb);
+  let electric=pow(lamp.xyz,vec3f(2.222222))*1.81818;
+  return vec4f(ambient*f.fill.rgb+now*now*f.solar.rgb+electric*f.options.y*.936, lamp.w);
+}
 fn incomingAt(t:u32,bary:vec3f,width:f32)->vec3f{
   let m=facet(t+1u);let li=facet(t+2u);
   let uv=hitUV(m,bary);
   let mid=materialOf(m);let mt=surfaces[mid];
   let flags=u32(mt.config.x);
-  let color=hitColor(uv,mid,rateAt(fields[t/3u].w)*width);
-  let base=unpackLight(li.x)*bary.x+unpackLight(li.y)*bary.y+unpackLight(li.z)*bary.z;
+  var color=hitColor(uv,mid,rateAt(fields[t/3u].w)*width);
+  if((flags&16384u)!=0u){
+    color=mix(mt.base.rgb,color,select(.22,.123,mid==28u||mid==29u));
+  }
   let seasons=sunlight[t/3u];
-  let before=unpack4x8unorm(seasons.x);
-  let after=unpack4x8unorm(seasons[u32(f.weather.w)]);
-  let old=before*before;
-  let lit=after*after;
-  let ambient=max(base*.052,base-(old.rgb+old.w)*f.referenceSun.rgb);
-  var d=ambient*f.fill.rgb+(lit.rgb+lit.w)*f.solar.rgb+unpackLight(li.w)*f.options.y;
+  var d=vec3f(0.);var occlusion=0.;
+  if((li.w&0x80000000u)!=0u){
+    let field=fieldIrradiance(li.x,seasons.x)*bary.x+
+              fieldIrradiance(li.y,seasons.y)*bary.y+
+              fieldIrradiance(li.z,seasons.z)*bary.z;
+    occlusion=field.w;
+    d=field.xyz+vec3f(.011,.011,.013)*(.21+occlusion*.79)*f.fill.w;
+  }else{
+    let base=unpackLight(li.x)*bary.x+unpackLight(li.y)*bary.y+unpackLight(li.z)*bary.z;
+    let before=unpack4x8unorm(seasons.x);
+    let after=unpack4x8unorm(seasons[u32(f.weather.w)]);
+    let old=before*before;
+    let lit=after*after;
+    let ambient=max(base*.052,base-(old.rgb+old.w)*f.referenceSun.rgb);
+    d=ambient*f.fill.rgb+(lit.rgb+lit.w)*f.solar.rgb+unpackLight(li.w)*f.options.y;
+  }
+  if(mid<192u&&mt.lamp.r<.01&&(flags&139u)==0u){
+    d=roomIrradiance(d,occlusion,(flags&1064960u)!=0u,mt.lamp.w);
+  }
+  if((mid==8u||mid==41u)&&counterActive()){
+    let tri=facet(t);
+    let p=posOf(tri.x,tri.w&65535u)*bary.x+posOf(tri.y,tri.w>>16u)*bary.y+posOf(tri.z,m.x&65535u)*bary.z;
+    if(onCounter(mid,p)){
+      d=mix(d,counterSheet(p,mid==41u),mix(.488,.936,f.options.y));
+    }
+  }
   if((flags&2u)!=0u){d=.38*d+vec3f(.265,.25,.22)*f.fill.rgb;}
   if((flags&128u)!=0u){return vec3f(.11,.095,.08);}
+  if(mid==32u||mid==88u){
+    return d*vec3f(.193,.187,.179)+mt.lamp.rgb*f.options.y*select(.58,.45,mid==88u);
+  }
   let emission=select(mt.lamp.rgb,mt.lamp.rgb*color*2.18,(flags&1024u)!=0u);
   return max(vec3f(0.),color*(d*(1.-.55*mt.lamp.w)+vec3f(.095*mt.lamp.w))+emission*f.options.y);
 }
@@ -167,9 +212,15 @@ struct Intersection{ index:u32, distance:f32, bary:vec3f }
 fn traceHit(p:vec3f,rd:vec3f,farLimit:f32,maxTests:u32)->Intersection{
  let inv=vec3f(1.)/(select(sign(rd),vec3f(1.),abs(rd)<vec3f(1e-7))*max(vec3f(1e-7),abs(rd)));
  let stepSize=inv*metric;let os=(origin-p)*inv;
- var cursor=0u;var answer=Intersection(0xffffffffu,farLimit,vec3f(0.));
+ // Test the compact fittings tree first. A short contact ray near a
+ // handle or a cup can otherwise spend its budget in the room envelope.
+ var cursor=f.limits.w;var end=f.limits.x;
+ var answer=Intersection(0xffffffffu,farLimit,vec3f(0.));
  for(var it=0u;it<maxTests;it++){
-   if(cursor>=f.limits.x){break;}
+   if(cursor>=end){
+     if(end==f.limits.w){break;}
+     end=f.limits.w;cursor=0u;
+   }
    let box=boxes[cursor];
    let num=box.w>>24u;
    let next=box.w&0xffffffu;
@@ -199,9 +250,18 @@ fn traceHit(p:vec3f,rd:vec3f,farLimit:f32,maxTests:u32)->Intersection{
       if(d<.00082||d>answer.distance){continue;}
       let bary=vec3f(1.-v-w,v,w);
       if((more.x>>31u)!=0u){
-        let mt=surfaces[materialOf(more)];
-        let uv=hitUV(more,bary);
-        if(mt.config.w>=0.&&textureSampleLevel(tiles,linearRepeat,uv,i32(mt.config.w),1.34).a<.32){continue;}
+        let code=(more.x>>16u)&1023u;
+        if(code>=256u){
+           // The same through-holes let a reflected ray see the real
+           // recessed optic or the inside of a linear diffuser.
+           let cut=surfaces[code].base;
+           let dc=abs(p.xy+rd.xy*d-cut.xy);
+           if(select(all(dc<cut.zw),dot(dc,dc)<cut.z*cut.z,cut.w==0.)){continue;}
+        }else{
+           let mt=surfaces[code];
+           let uv=hitUV(more,bary);
+           if(mt.config.w>=0.&&textureSampleLevel(tiles,linearRepeat,uv,i32(mt.config.w),1.34).a<.32){continue;}
+        }
       }
       answer=Intersection(root,d,bary);
    }
@@ -209,6 +269,71 @@ fn traceHit(p:vec3f,rd:vec3f,farLimit:f32,maxTests:u32)->Intersection{
  return answer;
 }
 `+wetOptics+colorResponse+rainPass+`
+
+// Paired, hollow 112 mm glass canisters on the walnut worktop. The house
+// BVH omits transparent surfaces. Analytically traverse the two walls
+// (air, glass, air, glass, air) before tracing the opaque surroundings.
+fn crossWall(p:vec3f,v:vec3f,r:f32,back:bool)->f32{
+  let a=max(.000001,dot(v.xy,v.xy));
+  let b=dot(p.xy,v.xy);
+  let delta=b*b-a*(dot(p.xy,p.xy)-r*r);
+  if(delta<0.){return -1.;}
+  return (select(-1.,1.,back)*sqrt(delta)-b)/a;
+}
+fn transmitJar(at:vec3f,rd:vec3f,primary:vec3f,strength:f32)->vec3f{
+   let axis=vec3f(jarAxis(at.y),0.);
+   let v=at-axis;
+   let outN=normalize(vec3f(v.xy,.0000001));
+   let p=vec3f(outN.xy*.056,v.z);
+   let shell=refract(rd,outN,1./1.475);
+   let t=crossWall(p,shell,.0534,false);
+   if(t<=0.){return -primary*.44;}
+   let enter=p+t*shell;
+   let air=refract(shell,normalize(vec3f(enter.xy,0.)),1.475);
+   if(dot(air,air)<.01){return -primary*.32;}
+   let t2=crossWall(enter,air,.0534,true);
+   let leave=enter+air*t2;
+   var sampleOrigin=leave;
+   var sampleDir=air;
+   var floorF=0.;var rolling=0.;
+   if(leave.z>.891&&leave.z<1.066){
+      let outer=refract(air,-normalize(vec3f(leave.xy,0.)),1./1.475);
+      sampleOrigin=leave+outer*crossWall(leave,outer,.056,true);
+      sampleDir=refract(outer,-normalize(vec3f(sampleOrigin.xy,0.)),1.475);
+   }else if(air.z< -.001&&enter.z>.891){
+      // The inner floor and base are parallel. Only the lateral shift
+      // survives, so begin just above the base and look towards the wood.
+      sampleOrigin=enter+air*((.891-enter.z)/air.z);
+      let distance=.0534-length(sampleOrigin.xy);
+      let foot=1.-smoothstep(.0,.0014,abs(distance));
+      let bevel=1.-smoothstep(.0011,.0048,abs(distance));
+      let fresnel=.037+.963*power5(1.-satur(-air.z));
+      floorF=min(.79,(1.83-.79*fresnel)*fresnel+.25*bevel);
+      rolling=.047*bevel-.44*foot;
+      sampleOrigin+=refract(air,vec3f(0,0,1),1./1.475)*.005;
+   }else{
+      sampleOrigin=enter;
+   }
+   if(dot(sampleDir,sampleDir)<.01){return -primary*.21;}
+   let h=traceHit(axis+sampleOrigin,sampleDir,3.,select(1758u,520u,f.mode.z>.5));
+   if(h.index==0xffffffffu){return vec3f(0.);}
+   let seen=incomingAt(h.index,h.bary,.00037+h.distance*.00053);
+   let tint=vec3f(.884,.806,.732);
+   let thickness=1.-smoothstep(.890,.8916,at.z);
+   let contact=1.-smoothstep(.881,.8835,at.z);
+   let weight=.61+.29*smoothstep(.025,.18,length(sampleDir-rd));
+   let filtered=min(seen*tint,primary*2.6+vec3f(.08));
+   var transmitted=mix(primary,filtered,weight);
+   if(counterActive()&&(floorF+thickness)>.001){
+     let returns=incidentLight(reflect(air,vec3f(0,0,1)),.116);
+     transmitted=mix(transmitted,returns*.176,floorF);
+     let wave=.42+.35*satur((at.z-.881)/.009);
+     transmitted=mix(transmitted,transmitted*wave+returns*.021,thickness);
+   }
+   let lip=1.-smoothstep(.0,.013,1.066-at.z);
+   transmitted*=(1.+rolling-.51*contact)*(1.-.27*lip);
+   return (transmitted-primary)*(1.-strength);
+}
 // Sample GGX visible normals on the stretched upper spherical cap.
 // Sampling the cap facing the eye keeps grazing highlights coherent.
 fn lobe(d:vec3f,n:vec3f,x:f32,y:f32,alpha:f32)->vec3f{
@@ -241,8 +366,8 @@ fn reflectedLight(hit:Intersection,startAt:vec3f,d:vec3f,x:f32,y:f32,cone:f32)->
  let field=fields[t/3u];
  var n=shadingN(field,hit.bary,d);
  if(dot(n,gn)<.08){n=gn;}
- let rc=rayCoats[mid];
- if(rc.layers.x>=4096.&&rc.layers.z>=0.){
+ let rc=rayCoats[select(mid,0u,mid>=192u)];
+ if(mid<192u&&rc.layers.x>=4096.&&rc.layers.z>=0.){
     let uv=hitUV(packed,hit.bary);
     let texel=cone*rateAt(field.w)*rc.layers.x;
     let lod=max(0.,log2(max(.00001,texel)));
@@ -293,14 +418,21 @@ fn contact(p:vec3f,n:vec3f,depth:f32,r:f32,h:f32,at:vec2f)->f32{
  }
  return 1.-min(.45,occ*(1.12/f32(taps)));
 }
+fn specularOrigin(depth:f32,n:vec3f,rd:vec3f,coat:vec4f)->vec3f{
+  let angle=satur(-dot(n,rd));
+  if(coat.w== -2.25){
+    let along=(coat.x+coat.y)/(64.*max(1.e-6,angle));
+    return pupilEye()+rd*along+n*.00031;
+  }
+  let rounding=exp2(floor(log2(max(depth,.001)))-11.);
+  return pupilEye()+rd*depth+n*clamp(.00042+rounding*angle,.00081,.0073);
+}
 // An already converged room should not be resampled with an unrelated
 // random lobe when a curtain moves. Evaluate the *same* narrow ray before
 // and after the refit, then add only its light difference to the film.
-fn clearSpec(g:vec4f,uv:vec2f,mat:vec4f)->vec3f{
+fn clearSpec(g:vec4f,uv:vec2f,mat:vec4f,coat:vec4f)->vec3f{
   let rd=ray(uv);let n=normalize(g.xyz);
-  let rounding=exp2(floor(log2(max(g.w,.001)))-11.);
-  let off=clamp(.00042+rounding*satur(-dot(n,rd)),.00081,.0073);
-  let p=pupilEye()+rd*g.w+n*off;
+  let p=specularOrigin(g.w,n,rd,coat);
   var d=reflect(rd,n);
   if(dot(d,n)<.01){d=normalize(d+n*(.018-dot(d,n)));}
   let hit=traceHit(p,d,48.,select(3264u,861u,f.mode.z>.5));
@@ -339,7 +471,7 @@ fn illuminate(@builtin(global_invocation_id) entry:vec3u){
     var radiance=textureLoad(primaryMap,xy,0).rgb;
     if(mirrorProbe){
        let transmission=1.-smoothstep(.10,.21,mat.w);
-       radiance+=clearSpec(g,centerUV,mat)*transmission;
+       radiance+=clearSpec(g,centerUV,mat,coat)*transmission;
     }
     textureStore(nextSpec,pos,vec4f(radiance,select(-2.,g.w,f.eye.w>1.5)));
     return;
@@ -363,20 +495,29 @@ fn illuminate(@builtin(global_invocation_id) entry:vec3u){
  // Stratify by trace visits, not by the number of primary frames.
  // Repeatedly skipping 3 or 4 frames must not lock the noise to a grid.
  let sequence=select(iter+f.jitterStep.z,floor(f.camera.z/f32(max(1u,stride))),stride>0u);
- let a=fract(noise(vec2f(entry.xy))+sequence*.75487766);
- let b=fract(noise(vec2f(entry.yx)+vec2f(52.5))+sequence*.56984029);
+ var a=fract(noise(vec2f(entry.xy))+sequence*.75487766);
+ var b=fract(noise(vec2f(entry.yx)+vec2f(52.5))+sequence*.56984029);
+ let glossy=energy>.125&&mat.w>.081&&mat.w<.481;
+ if(glossy){
+    // Hammersley strata spread the first reflected samples across each
+    // 4x4 neighbourhood. The phase rotates with each actual trace visit.
+    let k=(entry.x&3u)+((entry.y&3u)<<2u);
+    let cell=floor(vec2f(entry.xy)*.25);
+    let phase=vec2f(noise(cell),noise(cell.yx+vec2f(13.33)));
+    a=fract((f32(k)+.5)/16.+phase.x+sequence*.75487766);
+    b=fract((f32(reverseBits(k)>>28u)+.5)/16.+phase.y+sequence*.56984029);
+ }
  var ao=1.;
  var reflectedMotion=false;
  var spec=vec3f(0.);
  // Half depth is rounded to a millimetre at appliance distances.
  // Offset just beyond its local quantisation bound to avoid self hits.
- let precisionFloor=exp2(floor(log2(max(g.w,.001)))-11.);
- let originAt=pupilEye()+p+n*clamp(.00042+precisionFloor*satur(-dot(n,rd)),.00081,.0073);
+ let originAt=specularOrigin(g.w,n,rd,coat);
  let inside=true;
  let floorColor=select(vec3f(.24,.26,.285),vec3f(.138,.115,.09),inside)*(.58*f.fill.rgb+.42*f.options.y);
  if(energy>.0024&&(!moving||energy>select(.032,.078,phone)||(mat.w<.31&&!phone))){
     let r=reflect(rd,n);
-    let width=mat.a*mat.a*select(1.,.31,moving);
+    let width=mat.a*mat.a*select(1.,select(.31,.68,glossy),moving);
     let mirror=mat.w<.073;
     var d=r;
     if(!mirror){d=lobe(rd,n,a,b,width);}
@@ -396,6 +537,24 @@ fn illuminate(@builtin(global_invocation_id) entry:vec3u){
        }else{radiance=incomingAt(hit.index,hit.bary,cone);}
     }
     else{radiance=windowRadiance(originAt,d,coneWidth(g.w,2.,mat.w))*select(1.,.34,inside);}
+    // Nearby parts (cup, wand, handle, tray) still intersect the scene.
+    // A far ray uses the local Cycles field for its missing bounces.
+    // Project its smooth centre towards the hit, preserving the parallax
+    // of the counter without scattering the HDR lights a second time.
+    if(mat.w<.439&&counterBounds(originAt)&&counterActive()){
+       let range=hit.distance;
+       let distant=smoothstep(.34,.72,range);
+       let contact=smoothstep(.055,.19,range);
+       let inCupboard=smoothstep(7.06,7.21,originAt.x)*
+         (1.-smoothstep(.45,.66,abs(originAt.y+3.42)))*
+         (1.-smoothstep(.198,.25,abs(originAt.z-1.084)));
+       let w=(distant*.768+contact*.124)*inCupboard;
+       if(w>.0001){
+          let centre=r*clamp(range,.67,2.9)+originAt-counterOrigin;
+          let light=incidentLight(centre,mat.w);
+          radiance=mix(radiance,.84*light,w);
+       }
+    }
     let bound=select(select(1.073,2.1,energy>.12),select(2.65,8.,mirror),mat.w<.12);
     spec=mat.xyz*mix(min(vec3f(bound),radiance),floorColor,select(.098,.29,moving)*smoothstep(.28,.54,mat.w));
  }else if(moving){spec=mat.xyz*floorColor;}
@@ -427,11 +586,19 @@ fn illuminate(@builtin(global_invocation_id) entry:vec3u){
       let limit=vec3f(select(.128,.076,inside))+low*1.45;
       let incoming=min(albedo*lux,limit);
       let quality=smoothstep(0.,7.,iter);
-      let strength=select(.37,.472,inside)*select(1.,.54,phone)*mix(.34,1.,quality);
+      // On smooth paint a single random bounce should not overwhelm the
+      // integrated field. Keep the local contact at the lamp and wall.
+      let broad=mat.w>1.||(mat.w>.45&&energy<.055);
+      let gain=select(.435,mix(.287,.113,smoothstep(.025,.29,hit.distance)),broad);
+      let strength=select(.37,gain,inside)*select(1.,.54,phone)*mix(.34,1.,quality);
       spec+=(incoming-low)*local*strength;
       let occluded=1.-smoothstep(.007,.127,hit.distance);
       ao*=1.-mix(.104,.197,quality)*occluded*near;
     }
+ }
+ if(coat.w== -1.75){
+    spec+=transmitJar(pupilEye()+p,rd,primary,energy);
+    ao=1.;
  }
  if(coat.w< -2.5){
     // Tempered lens in the door. Exit refraction at a parallel interface
@@ -500,6 +667,48 @@ export const toneShader=frameBlock+triangleBlock+`
 @group(0) @binding(10) var stillRay:texture_2d<f32>;
 @group(0) @binding(11) var stillRoom:texture_2d<f32>;
 `+colorResponse+`
+// Filter only the noisy secondary lobe, in scene-linear space. Compare
+// depth on the actual tangent plane (not a constant screen depth), so a
+// slanted steel fascia can borrow samples without crossing a raised rim.
+// Direct light, paint, printed marks and the primary normal stay untouched.
+fn gatherGloss(uv:vec2f,xy:vec2i,g:vec4f,w:vec4f,center:vec4f)->vec4f{
+  let n=normalize(g.xyz);
+  let p=ray(uv)*g.w;
+  let spread=smoothstep(.086,.314,w.w);
+  let early=1.-smoothstep(1.,22.,f.options.z);
+  let taps=select(24,12,f.mode.x>.5||f.mode.z>.5||f.mode.y>.5);
+  let radius=mix(1.66,4.37,spread)*(.94+.38*early);
+  let spin=2.39996323*(f.options.z+f.jitterStep.z);
+  var dir=vec2f(cos(spin),sin(spin));
+  let sensitivity=.00046+.00081*g.w;
+  let planeStep=g.w*f.mode.w/f.extent.x;
+  let cone=.00047+.083*sq(w.w);
+  var sum=1.;
+  var accum=center;
+  let extent=vec2i(f.extent.xy);
+  for(var i=0;i<taps;i++){
+    let r=radius*sqrt((f32(i)+.5)/f32(taps));
+    let at=xy+vec2i(round(dir*max(.897,r)));
+    dir=vec2f(-.7373689*dir.x-.6754903*dir.y,.6754903*dir.x-.7373689*dir.y);
+    if(any(at<vec2i(0))||any(at>=extent)){continue;}
+    let v=textureLoad(normalDepth,at,0);
+    let m=textureLoad(weights,at,0);
+    let diff=m.rgb-w.rgb;
+    let err=dot(diff,diff)*83.+sq(m.w-w.w)*264.;
+    if(err>5.||v.w<.02||abs(v.w-g.w)>.0018+g.w*.002+7.*r*planeStep){continue;}
+    let separation=dot(ray((vec2f(at)+.5)/f.extent.xy)*v.w-p,n);
+    let normalErr=max(.0,1.-dot(normalize(v.xyz),n))/cone;
+    let edge=err+normalErr+sq(separation/(sensitivity+.095*planeStep*r));
+    if(edge>6.){continue;}
+    let sample=textureLoad(bounce,at,0);
+    if(sample.w< -1.5){continue;}
+    let kernel=exp2(-edge-1.36*sq(r/radius));
+    accum+=vec4f(sample.rgb,abs(sample.w))*kernel;
+    sum+=kernel;
+  }
+  let share=mix(.63,.962,spread)+(.36-.337*spread)*early;
+  return mix(center,accum/sum,share);
+}
 fn shaded(uv:vec2f,xy:vec2i)->vec3f{
  let g=textureLoad(normalDepth,xy,0);
  let direct=textureLoad(baseLit,xy,0).rgb;
@@ -510,9 +719,15 @@ fn shaded(uv:vec2f,xy:vec2i)->vec3f{
  let baseRay=textureLoad(bounce,xy,0);
  let center=vec4f(baseRay.rgb,abs(baseRay.w));
  if(w.w<.082){return max(direct*center.w+center.xyz*sqrt(center.w),vec3f(.0));}
+ if(w.w<.481&&max(w.r,max(w.g,w.b))>.125){
+   let filtered=gatherGloss(uv,xy,g,w,center);
+   let ambient=clamp(filtered.w,.49,1.);
+   return max(direct*ambient+filtered.rgb*sqrt(ambient),vec3f(0.));
+ }
  let n=normalize(g.xyz);
- var accum=center*2.52;
- var sum=2.52;
+ let paint=w.w>1.||(w.w>.45&&max(w.r,max(w.g,w.b))<.055);
+ var sum=select(2.52,.84,paint);
+ var accum=center*sum;
  let taps=select(12,4,f.mode.x>.5||f.mode.y>.5||f.mode.z>.5);
  let offsets=array<vec2i,12>(vec2i(1,0),vec2i(-1,0),vec2i(0,1),vec2i(0,-1),
      vec2i(1,-1),vec2i(1,1),vec2i(-1,-1),vec2i(-1,1),
@@ -520,14 +735,15 @@ fn shaded(uv:vec2f,xy:vec2i)->vec3f{
  let tail=1.-smoothstep(1.,17.,f.options.z);
  let lum=dot(w.xyz,vec3f(.2126,.7152,.0722));
  for(var i=0;i<taps;i++){
-   let at=clamp(xy+offsets[i],vec2i(0),vec2i(f.extent.xy)-1);
+   let step=select(1,select(2,3,i>=8),paint&&i>=4);
+   let at=clamp(xy+offsets[i]*step,vec2i(0),vec2i(f.extent.xy)-1);
    let v=textureLoad(normalDepth,at,0);
    let other=textureLoad(weights,at,0);
    let c0=satur(dot(v.xyz,n));let d=abs(g.w-v.w);
    let l=satur(1.-d/(.0035+.008*g.w));
    let specChange=abs(dot(other.xyz,vec3f(.2126,.7152,.0722))-lum);
    let same=satur(1.-abs(w.w-other.w)*8.-specChange*5.);
-   let radial=select(select(1.,.59,i>=4),.34*tail,i>=8);
+   let radial=select(select(select(1.,.59,i>=4),.34*tail,i>=8),select(.91,.59,i>=4),paint);
    let weight=radial*same*l*sq(sq(sq(sq(sq(c0)))));
    let adjacent=textureLoad(bounce,at,0);
    if(adjacent.w< -1.5){continue;}
@@ -535,8 +751,8 @@ fn shaded(uv:vec2f,xy:vec2i)->vec3f{
    sum+=weight;
  }
  accum/=sum;
- let spec=mix(center.xyz,accum.xyz,smoothstep(.082,.275,w.w)*mix(.43,.85,tail));
- let ao=clamp(mix(center.w,accum.w,.84),.49,1.);
+ let spec=mix(center.xyz,accum.xyz,select(smoothstep(.082,.275,w.w)*mix(.43,.85,tail),.985,paint));
+ let ao=clamp(mix(center.w,accum.w,select(.84,.975,paint)),.49,1.);
  return max(direct*ao+spec*sqrt(ao),vec3f(.0));
 }
 // Reproject a visible surface in world space. Alpha of the resolved target

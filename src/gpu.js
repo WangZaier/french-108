@@ -8,6 +8,9 @@ import {WebGPURenderer} from 'three/webgpu'
 import {writeLighting} from './climate.js'
 import {wetPanes,waterCapacity} from './water.js'
 import {surfaceShader,mipShader} from './daylight.js'
+import {readJoinery,instanceTable,fitSection,fitHardware} from './joinery.js'
+import {readCounterLight,lightTail} from './counter-light.js'
+import {finishTable,fixtureTree,removePriorFittings,installReflectedLight} from './fitting-rays.js'
 import {meterWGSL,reflectionShader,toneShader,displayShader,lensShader} from './gloss.js'
 
 // Use the device and swap chain of Three.WebGPURenderer for all passes.
@@ -122,11 +125,15 @@ async function buildPipelines({device:g,format,progress}){
  return {sun,opaque,clear,sky,lighting,grade,present,mipsRGB,mipsLinear,energy,blurX,blurY,colors,meterLight,wetWindow,veilLight}
 }
 
-function newBuffer(g,input,usage,label){
+function newBuffer(g,input,usage,label,tail){
  const bytes=new Uint8Array(input.buffer??input,input.byteOffset||0,input.byteLength)
- if(!bytes.length||bytes.length>g.limits.maxBufferSize)throw Error('模型容量超出设备限制')
- const b=g.createBuffer({label,size:(bytes.byteLength+3)&~3,usage,mappedAtCreation:true})
- new Uint8Array(b.getMappedRange()).set(bytes);b.unmap();return b
+ const length=bytes.length+(tail?.byteLength||0)
+ if(!bytes.length||length>g.limits.maxBufferSize)throw Error('模型容量超出设备限制')
+ const b=g.createBuffer({label,size:(length+3)&~3,usage,mappedAtCreation:true})
+ const mapped=new Uint8Array(b.getMappedRange())
+ mapped.set(bytes)
+ if(tail)mapped.set(new Uint8Array(tail.buffer,tail.byteOffset,tail.byteLength),bytes.length)
+ b.unmap();return b
 }
 function group(device,pipeline,items){
  return device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:Object.entries(items).map(([i,e])=>({binding:Number(i),resource:e instanceof GPUBuffer?{buffer:e}:e}))})
@@ -197,7 +204,7 @@ function indexedDraw(g,b,n,ids,label){
  const ix=newBuffer(g,small?new Uint16Array(ids):ids,GPUBufferUsage.INDEX,label)
  return {b,ix,format:small?'uint16':'uint32',count:ids.length}
 }
-function uploadMesh(g,raw,d,transport,start){
+function uploadMesh(g,raw,d,transport,start,joinery){
  const n=d.n,att=new Uint32Array(raw)
  const b=g.createBuffer({label:d.g,size:48*n,usage:GPUBufferUsage.VERTEX,mappedAtCreation:true})
  const dst=new Uint32Array(b.getMappedRange())
@@ -213,12 +220,13 @@ function uploadMesh(g,raw,d,transport,start){
    dst[at+10]=transport[3*(start+i)+1]
    dst[at+11]=transport[3*(start+i)+2]
  }
+ const ids=fitSection(joinery,d,dst,att.subarray(n*(7+(+d.dynamic)+(+d.relight))))
  b.unmap()
- return indexedDraw(g,b,n,att.subarray(n*(7+(+d.dynamic)+(+d.relight))),'Indexed surface')
+ return indexedDraw(g,b,n,ids,'Indexed surface')
 }
 function drawMesh(encoder,obj,slot){
  encoder.setVertexBuffer(0,obj.b);encoder.setIndexBuffer(obj.ix,obj.format)
- encoder.drawIndexed(obj.count,1,0,0,slot)
+ encoder.drawIndexed(obj.count,obj.instances??1,0,0,slot)
 }
 // Overlap shader compilation with the small scene headers. All render
 // sections, lighting offsets and cloth indices belong to the same variant.
@@ -226,7 +234,8 @@ async function sceneHeaders({phone,signal}){
  const request=path=>readScene(path,signal)
  const manifest=await request(phone?'interior.json':'weave.json')
  return Promise.all([manifest,...['tree.json','mat.bin','lamps.bin',
-   manifest.relight||'relight-pack.bin',manifest.lining||'lining-pack.bin'].map(request)])
+   manifest.relight||'relight-pack.bin',manifest.lining||'lining-pack.bin'].map(request),
+   readJoinery(signal),readCounterLight(signal)])
 }
 // The diffuse transport field is integrated separately. Visible glazing
 // and reflected rays use the full camera panorama, with linear HDR values.
@@ -251,7 +260,7 @@ async function cameraSky(g,request,large,progress){
 }
 async function initialize({device:g,format,phone,nativeBC,native8,progress,signal,report},pipes,resources){
  const request=path=>readScene(path,signal)
- const [manifest,meta,table,lights,lightBare,lightBack]=resources
+ const [manifest,meta,table,lights,lightBare,lightBack,joinery,counter]=resources
  const readMesh=meshReader(manifest,signal)
  const cloth=await buildCloth(g,manifest,signal,newBuffer,group)
  const ambient=newBuffer(g,lightBare,GPUBufferUsage.STORAGE,'Exposed lining')
@@ -260,14 +269,15 @@ async function initialize({device:g,format,phone,nativeBC,native8,progress,signa
  let hd=0
  for(let k=0;k<manifest.materials;k++)mt[k*16+13]=!webDelivery&&!phone&&!nativeBC&&mt[k*16+14]===1024?hd++:-1
  const planes=await panelBindings(g,mt,request)
- const mBuffer=newBuffer(g,mt,GPUBufferUsage.STORAGE,'PBR finishes')
+ const finishes=finishTable(mt,joinery.header)
+ const mBuffer=newBuffer(g,finishes,GPUBufferUsage.STORAGE,'PBR finishes and incident light',lightTail(finishes,counter))
  const lampBuffer=newBuffer(g,lights,GPUBufferUsage.STORAGE,'Local fixtures')
  const sensor=newBuffer(g,new Float32Array([0,5,0,0]),GPUBufferUsage.STORAGE,'Lens state')
  const perFrame=new Float32Array(180),fields=new Uint32Array(perFrame.buffer)
  perFrame[51]=+webDelivery
  const frame=g.createBuffer({size:perFrame.byteLength,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.UNIFORM})
- const offsets=mesh.flatMap(d=>[...d.center,d.scale])
- const transforms=newBuffer(g,new Float32Array(offsets),GPUBufferUsage.STORAGE,'Mesh bounds')
+ const fixtures=instanceTable(mesh,joinery)
+ const transforms=newBuffer(g,fixtures.values,GPUBufferUsage.STORAGE,'Mesh bounds and fittings')
  const sampler={addressModeU:'repeat',addressModeV:'repeat',minFilter:'linear',magFilter:'linear',mipmapFilter:'linear'}
  const tiled=g.createSampler({...sampler,maxAnisotropy:phone?4:16})
  const linear=g.createSampler(sampler),filter=g.createSampler({magFilter:'linear',minFilter:'linear'})
@@ -291,19 +301,24 @@ async function initialize({device:g,format,phone,nativeBC,native8,progress,signa
  if(textureErrors)throw Error('材质上传 '+textureErrors.message)
  g.pushErrorScope('validation')
  progress(.306,'准备光线与反射')
+ const rigid=fixtureTree(fixtures,joinery.header,meta)
  const tree=await request('tree.z')
- const bounds=newBuffer(g,tree,GPUBufferUsage.STORAGE,'World BVH')
+ const bounds=newBuffer(g,new Uint8Array(tree,0,meta.nodes*16),GPUBufferUsage.STORAGE,'World BVH',rigid.tree)
  const facets=await request('precise-rays.z')
  const optical=await request('optics.z')
  const align=n=>Math.ceil(n/65536)*65536
  if(align(16*meta.triangles)!==optical.byteLength||align(48*meta.triangles)!==facets.byteLength)throw Error('反射法线与场景不一致')
- const rayInfo=newBuffer(g,optical,GPUBufferUsage.STORAGE,'Optical coordinates & vertex normals')
- const step=Math.ceil(facets.byteLength/32)*16
- if(step>g.limits.maxStorageBufferBindingSize||tree.byteLength>g.limits.maxStorageBufferBindingSize)throw Error('设备反射缓冲上限不足')
+ removePriorFittings(facets,joinery.header,meta)
+ const reflected=installReflectedLight(joinery,facets,meta)
+ const rayInfo=newBuffer(g,new Uint8Array(optical,0,meta.triangles*16),GPUBufferUsage.STORAGE,'Optical coordinates & vertex normals',rigid.fields)
+ const totalTriangles=meta.triangles+rigid.triangles
+ const step=Math.ceil(totalTriangles*3/2)*16
+ if(step>g.limits.maxStorageBufferBindingSize||bounds.size>g.limits.maxStorageBufferBindingSize)throw Error('设备反射缓冲上限不足')
  const triangleA=newBuffer(g,new Uint8Array(facets,0,step),GPUBufferUsage.STORAGE,'Ray triangles A')
- const triangleB=newBuffer(g,new Uint8Array(facets,step),GPUBufferUsage.STORAGE,'Ray triangles B')
+ const triangleB=newBuffer(g,new Uint8Array(facets,step,meta.triangles*48-step),GPUBufferUsage.STORAGE,'Ray triangles B',rigid.facets)
+ rigid.fields=rigid.tree=rigid.facets=null
  const moveRays=opticalMotion(g,pipes.refit,await request('motion-rays-pack.bin'),meta,cloth,frame,bounds,triangleA,triangleB,rayInfo,newBuffer,group)
- fields[64]=meta.nodes;fields[65]=step/16;fields[67]=hd
+ fields[64]=meta.nodes+rigid.nodes;fields[65]=step/16;fields[67]=meta.nodes
  const sun=new T.Vector3()
  const light=new T.OrthographicCamera(-8.8,8.8,8.8,-8.8,.1,39)
  const at=new T.Vector3(5.65,-6,1.27)
@@ -361,7 +376,7 @@ async function initialize({device:g,format,phone,nativeBC,native8,progress,signa
       const o=new T.Object3D();o.name=d.g;o.matrixAutoUpdate=false
       const info=o.userData
       if(sunOffsets[i+1]-sunOffsets[i]<d.n)throw Error('日光网格缺少数据')
-      info.raw=uploadMesh(g,raw,d,transport,sunOffsets[i])
+      info.raw=uploadMesh(g,raw,d,transport,sunOffsets[i],joinery)
       info.fine=record(d,info.raw)
       info.slot=i;info.clear=d.clear;info.dynamic=d.dynamic
       info.bounds=new T.Box3(new T.Vector3(...d.min),new T.Vector3(...d.max))
@@ -375,6 +390,22 @@ async function initialize({device:g,format,phone,nativeBC,native8,progress,signa
  }
  await Promise.all(Array.from({length:webDelivery?(phone?5:9):(phone?3:6)},queue))
  transport=null
+ // Use the same material, depth, sun and temporal passes as the room.
+ // All instances of one profile/orientation share a resident GPU mesh.
+ fitHardware(fixtures.batches,(batch,raw,ids)=>{
+   const o=new T.Object3D()
+   o.name=batch.part;o.matrixAutoUpdate=false
+   const d=o.userData
+   d.slot=batch.slot;d.dynamic=d.clear=false
+   d.bounds=new T.Box3(new T.Vector3(...batch.min),new T.Vector3(...batch.max))
+   d.center=d.bounds.getCenter(new T.Vector3())
+   const buffer=newBuffer(g,raw,GPUBufferUsage.VERTEX,batch.part)
+   d.raw=indexedDraw(g,buffer,raw.byteLength/48,ids,batch.part+' indices')
+   d.raw.instances=batch.instances
+   d.fine=record(d,d.raw)
+   rendererMesh.add(o)
+ })
+ joinery.payload=null
  progress(.95,'计算窗影与反射')
  const depthPass=view=>({view,depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'store'})
  function project(cmd,target,dynamic){
@@ -404,10 +435,16 @@ async function initialize({device:g,format,phone,nativeBC,native8,progress,signa
  if(solarRays.byteLength!==meta.triangles*16)throw Error('日光反射数据与光追几何体不匹配')
  // One shared address space keeps the WebGPU baseline of eight storage
  // buffers per stage. Only the small tail changes while drops are moving.
- const skyBuffer=g.createBuffer({size:solarRays.byteLength+waterCapacity,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST,
+ const waterBase=totalTriangles+reflected.count
+ if(waterBase*16+waterCapacity>g.limits.maxStorageBufferBindingSize)throw Error('反射光照数据超出显存绑定上限')
+ const skyBuffer=g.createBuffer({size:waterBase*16+waterCapacity,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST,
     label:'Directional reflected sunlight and window film',mappedAtCreation:true})
- new Uint8Array(skyBuffer.getMappedRange()).set(new Uint8Array(solarRays));skyBuffer.unmap()
- const drops=wetPanes(manifest,perFrame,meta.triangles)
+ const skyBytes=new Uint8Array(skyBuffer.getMappedRange())
+ skyBytes.set(new Uint8Array(solarRays));skyBytes.set(new Uint8Array(rigid.sun.buffer),solarRays.byteLength)
+ reflected.write(new Uint32Array(skyBytes.buffer),totalTriangles)
+ skyBuffer.unmap()
+ rigid.sun=null
+ const drops=wetPanes(manifest,perFrame,waterBase)
  const projectFixed=cmd=>project(cmd,fixedShadowView,false)
  await g.queue.onSubmittedWorkDone()
  const passes=makeFramePass({g,pipes,rendererMesh,horizon,frame,perFrame,fields,input,bounds,triangleA,triangleB,rayInfo,filter,phone,report,signal,sensor,cloth,projectCloth,moveRays,coatings,directLight,projectFixed,skyBuffer,drops})

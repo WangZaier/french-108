@@ -6,10 +6,10 @@
 <meta name="theme-color" content="#29241f">
 <title>法式 108㎡</title>
 <meta name="description" content="走进一套法式住宅，自由切换早晨、正午和傍晚。开启雨天，走到玻璃前看水珠合流，或浏览 22 张室内图册。">
-<link rel="stylesheet" href="interior.css?v=108-3">
+<link rel="stylesheet" href="interior.css?v=108-6">
 <link rel="icon" type="image/svg+xml" href="arch.svg">
 <link rel="preload" as="image" href="album/living.jpg" fetchpriority="high">
-<script type="module" src="walk.js?v=108-3"></script>
+<script type="module" src="walk.js?v=108-22"></script>
 </head>
 <body>
 <main>
@@ -78,7 +78,12 @@
 <dialog id="navigator" aria-labelledby="navtitle">
 <div class="title"><h2 id="navtitle">选择空间</h2><div id="mapTools" hidden><button id="mapMode" aria-controls="plan">看线稿</button><a href="house/section.png" target="_blank" rel="noopener" title="打开全屋俯视大图" aria-label="打开全屋俯视大图"><i data-i="open"></i></a></div><button class="close" aria-label="关闭"><i data-i="close"></i></button></div>
 <div class="selectroom"><div id="plan"></div><div id="roomList"></div></div>
-<nav id="macros" aria-label="近看细节"><span>近看</span><button data-room="duvet">床边</button><button data-room="cove">南窗</button><button data-room="veil">帘带</button><button data-room="reading">沙发</button><button data-room="laundry">洗烘</button></nav>
+<nav id="macros" aria-label="近看细节">
+  <span>近看</span>
+  <button data-room="duvet">床边</button><button data-room="cove">南窗</button><button data-room="veil">帘带</button><button data-room="reading">沙发</button><button data-room="laundry">洗烘</button>
+  <button type="button" data-detail="coffee">咖啡机</button><button type="button" data-detail="cabinet">高柜</button><button type="button" data-detail="knob">拉手</button>
+  <button type="button" data-detail="vent">风口</button><button type="button" data-detail="spot">筒灯</button><button type="button" data-detail="soffit">边吊</button><button type="button" data-detail="ceiling">吊顶</button>
+</nav>
 <footer><label><input type="checkbox" id="along">沿通道走过去</label><span id="destination">选择房间即可到达</span></footer>
 </dialog>
 <dialog id="settings" aria-labelledby="settitle">
@@ -101,7 +106,7 @@
 <dt>选房</dt><dd>点击房间名或户型图。勾选「沿通道走过去」可连续步行，手动移动随时接管。</dd>
 <dt>天气</dt><dd>按 T 或点天气图标。天气、时段和室内灯可分开调整。选「到窗边」近看雨滴与倒影，雨天可暂停雨滴。图册为固定光照的静帧。</dd>
 <dt>织物</dt><dd>按 B 或点微风。按 G 或点轻拉后，往上拖被子、毛毯或窗帘，松手让它回落。也可按住 Shift 临时轻拉。</dd>
-<dt>近看</dt><dd>从户型图下方直接前往床边、南窗、帘带、沙发或洗烘区。</dd>
+<dt>近看</dt><dd>从户型图下方选高柜、风口等细节。「筒灯」看单灯，「边吊」看整排。到达后仍可拖动环顾，按 R 回到房间默认视角。</dd>
 <dt>镜头</dt><dd>滚轮或双指调整视角。可拉近到 18° 观察织物和木纹。Q 降低，E 升高，R 复位。</dd>
 <dt>留图</dt><dd>按 P，或在画质设置里保存当前视角的 PNG，画面不含操作按钮。</dd>
 <dt>其他</dt><dd>L 切换室内灯，F 全屏，M 打开户型图，空格停止步行。</dd>

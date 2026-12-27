@@ -4,6 +4,7 @@ import {navigation,region} from './paths.js'
 import {by,icon,rooms,extra,pinPoints,drawPlan} from './view.js'
 import {readScene,received,reusedBytes,webDelivery,cachePresent,forgetScene} from './load.js'
 import {initialClimate,lighting} from './climate.js'
+import {coffeeView} from './espresso.js'
 const canvas=by('view'),options=new URLSearchParams(location.search)
 const phone=matchMedia('(pointer: coarse) and (max-width: 1100px)').matches
 let quality=options.has('quality')?Math.max(0,Math.min(phone?2:3,Math.round(Number(options.get('quality'))||0))):phone?1:3
@@ -14,6 +15,22 @@ let rainPaused=reduced.matches
 const weatherName={sunny:'晴天',cloudy:'阴天',rain:'雨天'}
 const timeName={morning:'早晨',noon:'正午',evening:'傍晚'}
 const panePose={title:'窗边',eye:[5.113,11.41,1.345],target:[5.623,12.09,1.228],lens:27,shift:0}
+// Shareable inspection angles around the apartment. These are ordinary
+// first-person starts, with the same navigation, light and weather controls.
+const detailViews={
+  coffee:coffeeView,
+  mirror:{title:'盥洗镜',eye:[2.754,3.738,1.341],target:[2.567,1.986,2.4],angle:43},
+  joinery:{title:'阳台转角',eye:[5.79,11.22,1.37],target:[4.28,10.39,1.40],angle:86},
+  knob:{title:'拉手',eye:[4.57,11.49,1.086],target:[4.01,11.314,1.013],angle:42},
+  vent:{title:'风口',eye:[5.92,10.88,1.61],target:[5.998,10.076,2.4],angle:90},
+  ceiling:{title:'吊顶',eye:[5.83,10.79,1.51],target:[5.965,9.27,2.54],angle:99},
+  reveal:{title:'柜侧',eye:[5.19,11.34,1.36],target:[4.26,10.658,1.39],angle:62},
+  cabinet:{title:'高柜',eye:[6.56,11.25,1.214],target:[4.,11.25,1.207],height:2.82},
+  soffit:{title:'边吊',eye:[5.625,9.7875,1.74],target:[5.112,8.929,2.035],angle:104.8},
+  spot:{title:'筒灯',eye:[5.21,9.75,1.76],target:[4.425,9.38,2.4],angle:36}
+}
+const closeup=k=>Object.hasOwn(detailViews,k)?detailViews[k]:null
+let currentDetail='',framedAngle=0
 const camera=new T.PerspectiveCamera(65,1,.026,70)
 camera.up.set(0,0,1)
 const Z=180/Math.PI,clamp=(x,a,b)=>Math.max(a,Math.min(b,x)),entryList=[...rooms,...extra]
@@ -141,10 +158,14 @@ function sync(){
  }
 }
 function makePose(k){
- const {eye:[x,y,z],target:[tx,ty,tz],lens,shift}=k==='window'?panePose:deck[k]
+ const detail=closeup(k)
+ const {eye:[x,y,z],target:[tx,ty,tz],lens=36,shift=0}=detail??(k==='window'?panePose:deck[k])
  const [px,py]=nav.allowed(x,y)?[x,y]:nav.nearest(x,y)
  const broad=clamp(innerWidth/innerHeight/1.6,1,1.21)
- const hfov=clamp(2*Math.atan(18*broad/lens)*Z,k==='window'||details.includes(k)?45:70,104)
+ const aspect=innerWidth/innerHeight
+ const height=Math.max(detail?.height??0,(detail?.minWidth??0)/aspect)
+ const hfov=detail?.height?Math.min(104,2*Z*Math.atan(height*.5*Math.max(1.03,aspect)/Math.hypot(tx-x,ty-y)))
+   :detail?.angle??clamp(2*Math.atan(18*broad/lens)*Z,k==='window'||details.includes(k)?45:70,104)
  return {x:px,y:py,height:z,yaw:Math.atan2(tx-x,y-ty),pitch:Math.atan2(tz-z,Math.hypot(tx-x,ty-y)),offset:shift*(36/lens),angle:hfov}
 }
 function cancelFrame(){
@@ -161,16 +182,24 @@ function wake(reset=true){
  frameTimeout=setTimeout(tick,keys.size||route.length||stick!==null||pointer||moving ? 17 : 36)
 }
 function jump(k){
- if(!deck[k]&&k!=='window')k='living'
+ currentDetail=closeup(k)?k:''
+ if(!currentDetail&&!deck[k]&&k!=='window')k='living'
  halt();stop()
  Object.assign(session,makePose(k))
+ framedAngle=closeup(k)?.height?session.angle:0
+ if(currentDetail)k=region(session.x,session.y)
+ for(const el of document.querySelectorAll('[data-detail]')){
+   if(el.dataset.detail===currentDetail)el.setAttribute('aria-current','location')
+   else el.removeAttribute('aria-current')
+ }
  session.cut++
  selected=k;pinned=({sofa:'living',suite:'main',vista:'wash',tea:'table',shower:'bath',duvet:'main',cove:'balcony',veil:'balcony',reading:'living',laundry:'wash'})[k]||k
  if(k==='window')pinned='wash'
  if(interactive||options.has('album')){
    const url=new URL(location.href)
    url.searchParams.set('room',k)
-   for(const key of ['album','walk','fov'])url.searchParams.delete(key)
+   for(const key of ['album','walk','fov','detail'])url.searchParams.delete(key)
+   if(currentDetail)url.searchParams.set('detail',currentDetail)
    history.replaceState(null,'',url)
  }
  sync();updateUI();wake()
@@ -186,7 +215,7 @@ function travel(x,y,dest=''){
  route=path;target=dest;autoTurning=!!dest
  pinned=''
  tips('',0)
- by('walking').querySelector('span').textContent=dest?'前往'+deck[dest].title:'停止步行'
+ by('walking').querySelector('span').textContent=dest?'前往'+(closeup(dest)??deck[dest]).title:'停止步行'
  by('walking').hidden=false;wake()
 }
 function switchTo(k,along=false){
@@ -400,7 +429,7 @@ async function capture(){
  if(!gpu||!interactive||by('capture').disabled)return
  const label=by('capture').querySelector('span')
  by('capture').disabled=true;label.textContent='正在保存'
- const name=selected&&pinned?selected:nearRoom()
+ const name=selected&&pinned?(currentDetail||selected):nearRoom()
  try{
    const blob=await gpu.exportView()
    const link=document.createElement('a')
@@ -502,6 +531,7 @@ function listen(){
  })
  by('along').oninput=()=>by('destination').textContent=by('along').checked?'手动移动可中断步行':'选择房间即可到达'
  for(const el of document.querySelectorAll('[data-room]'))el.onclick=()=>switchTo(el.dataset.room,by('along').checked)
+ for(const el of document.querySelectorAll('[data-detail]'))el.onclick=()=>switchTo(el.dataset.detail,by('along').checked)
  for(const el of document.querySelectorAll('[data-q]'))el.onclick=()=>{
     if(quality===Number(el.dataset.q))return
     quality=Number(el.dataset.q);sync();wake()
@@ -579,7 +609,15 @@ function listen(){
    clearTimeout(resizeTimer)
    resizeTimer=setTimeout(()=>{
      resizeTimer=0
-     if(windowSize()!==actualWindow)wake()
+     if(windowSize()!==actualWindow){
+       // Preserve a manual zoom, but keep both the steam dial and long
+       // handle in frame when rotating an untouched portrait close-up.
+       if(pinned&&currentDetail&&session.angle===framedAngle){
+         session.angle=framedAngle=makePose(currentDetail).angle
+         sync()
+       }
+       wake()
+     }
      else{
        if(interactive&&gpu&&!blocked())gpu.show()
        wake(false)
@@ -729,6 +767,9 @@ async function init(){
  by('tiny').innerHTML=drawPlan(plan,true);by('plan').innerHTML=drawPlan(plan,false)
  mapView();listen()
  let k=options.get('room')
+ const detailKey=options.get('detail')
+ const detail=options.has('album')?null:closeup(detailKey)
+ if(detail)k=region(...detail.eye)
  if(k!=='window'&&!Object.hasOwn(deck,k))k='living'
  const photoKey=options.get('album')
  if(photoKey&&Object.hasOwn(deck,photoKey)){
@@ -740,7 +781,7 @@ async function init(){
  }
  const poster=by('loader').querySelector('.poster')
  if(k!=='living'&&k!=='window'){poster.src='album/'+k+'.jpg';poster.alt=deck[k].title+' · Cycles 室内渲染'}
- jump(k)
+ jump(detail?detailKey:k)
  const fov=Number(options.get('fov'))
  if(fov>0&&Number.isFinite(fov))session.angle=clamp(fov,18,105)
  if(options.has('light'))session.lamp=options.get('light')==='off'?0:1

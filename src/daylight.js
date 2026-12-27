@@ -1,4 +1,7 @@
 import {finishWGSL} from './finish.js'
+import {joineryWGSL} from './joinery.js'
+import {brewerWGSL} from './espresso.js'
+import {counterWGSL} from './counter-light.js'
 import {motionShader} from './dynamics.js'
 import {libraryShader} from './loom.js'
 // All color and light values stay scene-linear until the final display pass.
@@ -10,7 +13,7 @@ struct Frame {
   extent : vec4f, // G-buffer (xy) and trace (zw)
   options : vec4f, // exposure, switched lights, sample number, quality phase
   mode : vec4f, // moving, reduced motion cost, phone, horizontal spread
-  limits : vec4u, // escape BVH count, split point, iteration budget, image layers
+  limits : vec4u, // escape BVH count, split point, iteration budget, rigid subtree root
   solar : vec4f, // incident power divided by pi
   camera : vec4f, // delta t, aperture, wind phase, motion enabled
   optical : vec4f, // exposure bias, reset, centre focus, reserved
@@ -53,6 +56,24 @@ export const layoutBlock=`
 struct Material{
   base:vec4f, lamp:vec4f, layer:vec4f, config:vec4f
 }
+// A broad indirect component for the whole apartment, in scene-linear
+// irradiance. It follows skylight and the actual lamp switch. Mix before
+// albedo, direct sunlight, contact and metal BRDFs so no black level, normal
+// detail or shadow edge needs to be flattened in the final image.
+fn roomIrradiance(e:vec3f,occlusion:f32,painted:bool,metal:f32)->vec3f{
+  let lamp=f.options.y;
+  let sky=f.fill.rgb;
+  let level=dot(e,vec3f(.2126,.7152,.0722));
+  let bounce=sky*.279+vec3f(.290,.232,.168)*lamp;
+  let openness=.18+.82*max(smoothstep(.023,.58,occlusion),
+                              smoothstep(.041,.176,level));
+  let mixIn=select(.287,.475,painted)*(.49+.51*lamp)*(1.-.91*metal);
+  // Keep contact creases intact and softly roll off hot baked light pools.
+  let t=mixIn*smoothstep(.001,.045,level);
+  let indirect=mix(e,bounce*openness,t);
+  let y=dot(indirect,vec3f(.2126,.7152,.0722));
+  return indirect/(1.+.29*max(0.,y-.606)*(1.-metal));
+}
 @group(0) @binding(1) var<storage, read> surfaces:array<Material>;
 @group(0) @binding(2) var tiles:texture_2d_array<f32>;
 @group(0) @binding(3) var tiled:sampler;
@@ -86,7 +107,7 @@ fn sky(d:vec3f)->vec3f{
   radiance+=vec3f(.231,.063,.014)*twilight*upper;
   return max(vec3f(0),radiance+glow);
 }
-`
+`+counterWGSL
 export const triangleBlock=`
 @vertex fn fullscreen(@builtin(vertex_index) v:u32)->@builtin(position) vec4f {
   return vec4f(f32(v&1u)*4.-1.,f32(v>>1u)*4.-1.,0.,1.);
@@ -150,12 +171,12 @@ struct DepthResult{
  @builtin(position) pos:vec4f, @location(0) uv:vec2f, @location(1) @interpolate(flat) mid:u32
  ,@location(2) world:vec3f
 }
-`+finishWGSL+`
+`+finishWGSL+joineryWGSL+brewerWGSL+`
 @vertex fn sunVertex(a:Vertex)->DepthResult{
  let t=offsets[a.id];
  var p=vec3f(a.pos.xyz)*t.w+t.xyz;
  if(a.stitch!=0u&&f.optical.w>.5){p+=deformCloth(a.stitch).d.xyz;}
- return DepthResult(glClip(f.lightVP*vec4f(p,1.)),a.uv,u32(a.pos.w),p);
+ return DepthResult(glClip(f.lightVP*vec4f(p,1.)),a.uv,u32(a.pos.w)&255u,p);
 }
 @fragment fn sunVeil(a:DepthResult)->@location(0) vec4f{
  let n=evenUnit(cross(dpdx(a.world),dpdy(a.world)));
@@ -178,6 +199,11 @@ struct DepthResult{
  let t=offsets[a.id];
  var s:Surface;
  s.world=vec3f(a.pos.xyz)*t.w+t.xyz;
+ // The two clear jars had a 3 mm gap over the 881 mm worktop.
+ // Lower only their foot, keeping the walnut lids in place.
+ if((u32(a.pos.w)&255u)==76u&&canister(s.world)){
+    s.world.z-=.00306*(1.-smoothstep(.889,.932,s.world.z));
+ }
  let z=1.-abs(a.norm.x)-abs(a.norm.y);
  let planar=a.norm-select(vec2f(-1.),vec2f(1.),a.norm>=vec2f(0.))*max(-z,0.);
  s.normal=normalize(vec3f(planar,z));
@@ -214,7 +240,7 @@ struct DepthResult{
    changeLamp=clamp((.58+.42*max(.0,loft1))/(.58+.42*max(.0,loft0))*(1.+cavity),.47,1.39);
  }
  s.pos=projectLens(s.world);
- s.uv=a.uv;s.mid=u32(a.pos.w);
+ s.uv=a.uv;s.mid=u32(a.pos.w)&65535u;
  s.day=pow(a.fromSun,vec4f(2.222222))*vec4f(2.40964,2.40964,2.40964,1.);
  s.bulb=pow(a.fromLamp,vec4f(2.222222))*vec4f(1.81818,1.81818,1.81818,1.);
  // For a fold seen from inside-out, its inner and outer irradiance
@@ -264,6 +290,16 @@ struct DepthResult{
  let bounce=select(select(vec3f(u.w,v.xy),vec3f(v.zw,w.x),f.weather.w>1.5),w.yzw,f.weather.w>2.5);
  s.referenceEnergy=u.xyz*u.xyz*f.referenceSun.xyz*changeDay;
  s.sunReturn=bounce*bounce*f.solar.xyz*changeDay;
+ if(a.id>=firstMount){
+   let base=firstMount+fixtureCount+6u*(a.id-firstMount);
+   let pathGain=a.fromSun.x*(255./160.);
+   let ambient=pathGain*(.94+.16*dot(s.normal,vec3f(.14,-.74,.48)));
+   let electric=pathGain*(.97+.09*s.normal.z);
+   s.day=vec4f(offsets[base].xyz*ambient,0.);
+   s.bulb=vec4f(offsets[base+1u].xyz*electric,min(1.,pathGain));
+   s.referenceEnergy=offsets[base+2u].xyz*ambient*f.referenceSun.xyz;
+   s.sunReturn=offsets[base+2u+u32(f.weather.w)].xyz*ambient*f.solar.xyz;
+ }
  return s;
 }
 @fragment fn horizon(@builtin(position) p:vec4f)->GBuffer{
@@ -340,7 +376,7 @@ fn reliefHit(recipe:ClothFinish,flags:u32,tex:vec2f,du:vec2f,dv:vec2f,
  let wall=(flags&16384u)!=0u;
  // Assumed peak-to-trough heights (metres), independent of UV tiling.
  let yarn=select(select(.00056,.00083,wool),.00146,loopedYarn);
- let grain=select(select(.000047,.00016,wood||wall),.00039,leather);
+ let grain=select(select(select(.000047,.00016,wood),.000022,wall),.00039,leather);
  let amplitude=select(grain,yarn,fabric);
  let nx=length(ex);let ny=length(ey);let footprint=max(nx,ny);
  let nv=satur(dot(n,eye));
@@ -388,40 +424,65 @@ fn reliefHit(recipe:ClothFinish,flags:u32,tex:vec2f,du:vec2f,dv:vec2f,
  return vec3f(u,1.-cavity);
 }
 @fragment fn shade(s:Surface)->GBuffer{
- let mt=surfaces[s.mid];let cfg=mt.config;let flags=u32(cfg.x);
+ let source=s.mid&255u;let fitting=s.mid>>8u;
+ // The horizontal plaster return overlaps its board by just 1–4 mm.
+ // Sample one coat across both, including the tiny bevel on the joint.
+ // Keep the true vertical reveal and projecting crown above the joint.
+ let lip=source==29u&&s.world.z>2.3951&&s.world.z<2.40029;
+ let id=select(source,28u,lip);
+ let mt=surfaces[id];let cfg=mt.config;let flags=u32(cfg.x);
  let leaf=(flags&8u)!=0u;let glass=(flags&1u)!=0u;let sheer=(flags&2u)!=0u;
- let dx=dpdx(s.uv);let dy=dpdy(s.uv);
+ let flatBoard=lip||(id==28u&&s.normal.z<-.999&&s.world.z>2.39);
+ let uv=select(s.uv,s.world.xy*.54,flatBoard);
+ let dx=dpdx(uv);let dy=dpdy(uv);
  let a=dpdx(s.world);let b=dpdy(s.world);
  var c=vec4f(mt.base.rgb,1.);
  var detail=vec4f(.5,.5,mt.base.w,mt.lamp.w);
- let raw=palette[s.mid];
+ let raw=palette[id];
  let wo=normalize(pupilEye()-s.world);
- var geo=normalize(s.normal);
+ var geo=select(normalize(s.normal),vec3f(0.,0.,-1.),lip);
  if(dot(geo,wo)<0.){geo= -geo;}
- var materialUV=s.uv;
+ var materialUV=uv;
  if(raw.layer.x>.5){
-    let recessed=reliefHit(raw,flags,s.uv,dx,dy,a,b,geo,wo);
+    let recessed=reliefHit(raw,flags,uv,dx,dy,a,b,geo,wo);
     materialUV=recessed.xy;
     let nativePair=fullSource(raw,materialUV,dx,dy);
     c=vec4f(nativePair.rgb.rgb*recessed.z,nativePair.rgb.a);detail=nativePair.dr;
  }else if(cfg.y>=0.){
-   c=textureSampleGrad(highColor,tiled,s.uv,i32(cfg.y),dx*.74,dy*.74);
-   detail=textureSampleGrad(highRelief,tiled,s.uv,i32(cfg.y),dx,dy);
+   c=textureSampleGrad(highColor,tiled,uv,i32(cfg.y),dx*.74,dy*.74);
+   detail=textureSampleGrad(highRelief,tiled,uv,i32(cfg.y),dx,dy);
  }else if(cfg.w>=0.){
-   c=textureSampleGrad(tiles,tiled,s.uv,i32(cfg.w),dx*.79,dy*.79);
-   detail=textureSampleGrad(relief,tiled,s.uv,i32(cfg.w),dx,dy);
+   c=textureSampleGrad(tiles,tiled,uv,i32(cfg.w),dx*.79,dy*.79);
+   detail=textureSampleGrad(relief,tiled,uv,i32(cfg.w),dx,dy);
  }
  if((flags&4u)!=0u){
    var cut=select(.36,.305,(flags&512u)!=0u);
    if(c.a<cut){discard;}
  }
- let id=s.mid;var tile=c.rgb;let p=s.world;
+ var tile=c.rgb;let p=s.world;
+ let lampGlass=(id==32u&&fitting==0u)||id==88u;
+ if(lampGlass){tile=vec3f(.814,.794,.744);}
+ let mountShadow=seating(fitting,p,geo);
+ if(fitting>mountCount){
+    let metal=fittingCoat(fitting,s.uv,max(length(a),length(b)));
+    tile=metal.rgb;detail.z=metal.w;detail.w=surfaces[192u+fitting-114u].lamp.w;
+ }
+ let paint=(flags&16384u)!=0u;
+ if(paint){
+   // Lime plaster on walls, finer levelling coat on the ceiling. The raw
+   // scan includes grazing relief that reads like sand along a window.
+   let fine=id==28u||id==29u;
+   let slope=select(.177,.108,fine);
+   detail=vec4f(mix(vec2f(.5),detail.xy,slope),mix(.809,detail.z,.16),detail.w);
+   tile=mix(mt.base.rgb,tile,select(.22,.123,fine));
+ }
  var geomN=normalBump(geo,detail.xy*2.-vec2f(1.),a,b,dx,dy);
  let area=max(length(a),length(b));
  let axis0=a*dy.y-b*dx.y;
  let dir=select(evenUnit(axis0),select(vec3f(1,0,0),vec3f(0,1,0),abs(geomN.x)>.88),dot(axis0,axis0)<1.e-18);
  let dist=length(pupilEye()-p);
- let coat=finish(flags,p,geomN,dir,materialUV,area,tile,detail.z);
+ var coat=finish(flags,p,geomN,dir,materialUV,area,tile,detail.z);
+ if(fitting>=129u){coat=machineFinish(fitting,p,geo,s.uv,area,tile,detail.z);}
  tile=coat.rgb;
  // Front-silvered planes and flat architectural glass cannot inherit
  // the procedural grain of painted surfaces. Even tiny perturbations
@@ -434,6 +495,18 @@ fn reliefHit(recipe:ClothFinish,flags:u32,tex:vec2f,du:vec2f,dv:vec2f,
  let nv=satur(dot(n,wo));
  let refl=reflect(-wo,n);
  if(glass){
+   if(id==76u&&canister(p)){
+      if(dot(wo,s.normal)<0.){discard;}
+      let axis=jarAxis(p.y);
+      let rim=1.-smoothstep(.881,.891,p.z);
+      let lip=smoothstep(1.056,1.067,p.z);
+      let N=normalize(mix(normalize(vec3f(p.xy-axis,.000001)),geo,max(rim,lip)));
+      let F=.037+.963*power5(1.-satur(dot(wo,N)));
+      let reflectance=clamp(F*(1.82-.84*F)+.084*rim,.055,.91);
+      let fog=.055+.065*rim+reflectance*.58;
+      let backing=vec3f(.056,.039,.021)*(.58*f.fill.w+.42*f.options.y);
+      return GBuffer(vec4f(backing,fog),vec4f(N,dist),vec4f(vec3f(reflectance),.068),vec4f(tile,-1.75));
+   }
    if(coatedGlass){
       // A thin lens with a matched internal surface. Keep one optical
       // interface here. Trace the open drum and reflected room separately.
@@ -479,7 +552,70 @@ fn reliefHit(recipe:ClothFinish,flags:u32,tex:vec2f,du:vec2f,dv:vec2f,
  }
  let lightOn=f.options.y;
  day=max(day*.075,day-s.referenceEnergy)*f.fill.rgb+s.sunReturn;
+ if(id==28u&&geo.z<-.999&&abs(p.z-2.7)<.001){
+   // Uplight from the concealed strip around the existing 300 mm cove.
+   // Model the narrow falloff at its edge separately from the broad bake.
+   let insideRim=vec2f(1.383,1.724)-abs(p.xy-vec2f(5.998,-8.098));
+   let rim=min(insideRim.x,insideRim.y);
+   if(rim>0.){
+     let spread=exp(-rim*6.25)*(1.-exp(-rim*85.));
+     bulb+=vec3f(.115,.076,.037)*spread;
+   }
+ }
+ if(fitting==127u||fitting==128u||lampGlass){
+   // The baked bulb already received its own light. Isolate the frosted
+   // shell from it and let the window light rake over the unlit side.
+   let windowLight=satur(.5+.5*dot(geo,vec3f(-.12,-.948,-.29)));
+   let cap=1.-.51*smoothstep(.51,.85,geo.z);
+   day*=cap*(.22+.48*windowLight*windowLight);
+   bulb*=.066*cap;
+ }
+ let painted=paint||(flags&1048576u)!=0u;
  var d=day+bulb*lightOn*.936+vec3f(.011,.011,.013)*(.21+ao*.79)*f.fill.w;
+ if(mt.lamp.r<.01&&!leaf&&!sheer&&fitting<=mountCount){
+    d=roomIrradiance(d,ao,painted,detail.w);
+ }
+ let coffeeCup=id==64u&&abs(p.x-7.467)<.05&&abs(p.y+3.120)<.05;
+ let receiver=onCounter(id,p);
+ let top=receiver&&id==41u;
+ if(receiver&&counterActive()){
+   let facing=smoothstep(.004,.997,select(-geo.x,geo.z,top));
+   let sheet=counterSheet(p,top)+s.sunReturn;
+   d=mix(d,sheet,facing*mix(.488,.936,f.options.y));
+ }
+ let counterPart=fitting>=129u||coffeeCup;
+ if(counterPart&&counterActive()){
+   // Use the lamp/sky cosine integrals on the replacement parts, where
+   // the old bake described a different casing. Keep directional sunlight.
+   let ambient=incidentLight(geo,-1.);
+   let depthBelow=p.z-.881;
+   let sheltered=1.-smoothstep(.21,.267,depthBelow);
+   let access=mix(1.,.43+.54*smoothstep(.002,.129,7.547-p.x),sheltered);
+   let lit=ambient*(.88*access)+s.sunReturn;
+   let w=select(.48,.78,coffeeCup||fitting==140u);
+   d=mix(d,lit,w);
+   if(coffeeCup||fitting==140u){
+     let reflected=.43+.57*satur(.5+.5*geo.z);
+     let rebound=select(.067,.152,coffeeCup);
+     d+=vec3f(1.,.95,.888)*rebound*reflected*(.89*lightOn+f.fill.w*.48);
+   }
+ }
+ var seatingAO=mountShadow;
+ if(fitting>=129u){
+   seatingAO*=brewerContact(p,fitting);
+ }else if(coffeeCup){
+   seatingAO*=.63+.37*smoothstep(.950,.963,p.z);
+ }
+ d*=seatingAO;
+ if(top){
+   let up=smoothstep(.03,.998,geo.z);
+   let r=length(p.xy-jarAxis(p.y));
+   let foot=1.-smoothstep(.0535,.061,r);
+   let base=1.-smoothstep(.051,.082,r);
+   let touch=machineContact(p)*(1.-.56*foot-.173*base);
+   if(!counterActive()){d*=mix(1.,touch,up);}
+   seatingAO*=mix(1.,touch,up);
+ }
  let sun=f.sun.xyz;
  let sunlight=f.solar.xyz;
  let cosine=dot(n,sun);
@@ -496,15 +632,18 @@ fn reliefHit(recipe:ClothFinish,flags:u32,tex:vec2f,du:vec2f,dv:vec2f,
    let cloth=tile*(.47*d+vec3f(.47,.464,.431)*(.50+.67*fold)*f.fill.rgb+sunlight*(.33*beam));
    return GBuffer(vec4f(cloth,alpha),vec4f(geo,dist),vec4f(0,0,0,1),vec4f(0,0,0,select(4.,2.,s.responseShift>.00014)));
  }
- let key=sunlight*beam;
+ let key=sunlight*beam/(1.+.126*beam*sunlight.g);
  let fabric=(flags&32u)!=0u;
  var f0=mix(vec3f(.04+.019*mt.layer.w),tile,detail.w);
  if(leaf){f0=vec3f(.028);}
  if(fabric){f0=vec3f(.016);}
- let rough=select(select(coat.rough,mt.base.w,polished),.019,flatMirror);
+ let enamel=id==5u&&fitting<=mountCount;
+ let satin=select(coat.rough,.495+.46*(coat.rough-.36),enamel);
+ let rough=select(select(satin,mt.base.w,polished),.019,flatMirror);
  let fr=power5(1.-nv);
  let fresnel=f0+(vec3f(1.)-f0)*fr;
  var reflectWeight=fresnel*(1.-.82*rough*rough)*coat.shine;
+ if(enamel){reflectWeight*=.64;}
  if(leaf){reflectWeight*=.57;}
  if(fabric){reflectWeight*=.51;}
  let diffuse=tile*(1.-detail.w)*(vec3f(1.)-fresnel*.49);
@@ -541,7 +680,12 @@ fn reliefHit(recipe:ClothFinish,flags:u32,tex:vec2f,du:vec2f,dv:vec2f,
    color+=sunlight*shine*min(spec,vec3f(ceiling))*coat.shine;
  }
  if(indoor&&!leaf&&dist<12.&&mt.lamp.r<.01){
-   color+=roomSpec(p,n,wo,rough,f0,bulb)*coat.shine;
+   let direct=select(1.,.58,enamel)*select(1.,.39,counterPart&&counterActive());
+   color+=roomSpec(p,n,wo,rough,f0,bulb)*coat.shine*direct*seatingAO;
+ }
+ if(fitting>=129u||top){
+   let tray=fitting>=129u&&p.z>=.930&&p.z<=.93955;
+   reflectWeight*=mix(1.,seatingAO,select(.86,.985,tray));
  }
  if(detail.w>.55&&(flags&128u)==0u){reflectWeight*=.84;}
  var amount=1.-smoothstep(.42,.67,rough);
@@ -549,7 +693,36 @@ fn reliefHit(recipe:ClothFinish,flags:u32,tex:vec2f,du:vec2f,dv:vec2f,
  if(leaf){amount=.52*(1.-smoothstep(3.6,9.5,dist));}
  if((flags&8192u)!=0u){amount*=.68;}
  if(fabric){amount=0.;}
- let emission=select(mt.lamp.rgb,mt.lamp.rgb*tile*2.18,(flags&1024u)!=0u);
+ var emission=select(mt.lamp.rgb,mt.lamp.rgb*tile*2.18,(flags&1024u)!=0u);
+ if(fitting>=129u){emission=surfaces[192u+fitting-114u].lamp.rgb;}
+ if(fitting==121u){
+   // Frosted diffuser, slightly brighter at the centre. The surrounding
+   // baffle actually cuts off this light at a shallow viewing angle.
+   let edge=smoothstep(.009,.0223,s.uv.y);
+   emission=vec3f(4.82,3.58,2.13)*(1.-.31*edge)*(.84+.16*nv);
+ }else if(fitting==120u){
+   emission=vec3f(.241,.151,.068)*(1.-.83*smoothstep(.0235,.033,s.uv.y));
+ }else if(fitting==127u){
+   // Diffusion through the opal wall broadens the source. Thickness
+   // increases towards the silhouette and the brass holder cuts off the top.
+   let neck=1.-.75*smoothstep(.36,.84,geo.z);
+   let core=.40+.60*smoothstep(.02,.97,nv);
+   emission=vec3f(2.97,2.103,1.238)*neck*core*(1.-.127*geo.z);
+ }else if(fitting==128u){
+   let high=smoothstep(1.755,1.925,p.z);
+   let depth=.76+.24*nv;
+   emission=vec3f(1.88,1.32,.762)*(1.-high*.73)*depth;
+ }else if(lampGlass){
+   // Porcelain shades in the bedrooms and the two pleated ceiling lights
+   // use different diffusion paths, both with a darkening outer lip.
+   var scatter=(.45+.55*smoothstep(.015,.96,nv))*(1.-.42*smoothstep(.36,.96,geo.z));
+   if(id==32u&&abs(p.z-2.326)<.012){
+     let disc=select(vec3f(3.216,-1.327,.188),vec3f(9.597,-8.36,.273),p.x>7.);
+     let r=length(p.xy-disc.xy)/disc.z;
+     scatter=.92-.33*smoothstep(.22,1.,r)-.22*smoothstep(.923,1.,r);
+   }
+   emission=select(vec3f(2.51,1.827,1.081),vec3f(3.49,2.57,1.252),id==88u)*scatter;
+ }
  color+=reflectWeight*d*(1.-amount)+emission*lightOn;
  if(detail.w>.3&&(flags&128u)==0u){
    let gradient=mix(vec3f(.04,.024,.012),vec3f(.22,.18,.135),refl.z*.5+.5);
@@ -563,5 +736,16 @@ fn reliefHit(recipe:ClothFinish,flags:u32,tex:vec2f,du:vec2f,dv:vec2f,
  // Indirect share occupies 0..1. Moving textiles and lit neighbours use
  // distinct ranges so a changing shadow doesn't discard fine surface detail.
  let responseClass=select(select(0.,4.,local),2.,s.responseShift>.00014);
- return GBuffer(vec4f(max(color,vec3f(0)),1.),vec4f(n,dist),vec4f(reflectWeight*amount,rough),vec4f(response,share+responseClass));
+ // Matte plaster has zero traced gloss. A code beyond [0,1] in its unused
+ // lobe width allows the indirect pass to filter only these broad planes.
+ let lobeWidth=select(rough,1.125,paint&&amount==0.);
+ if(flatMirror){
+   // Store the perpendicular eye-to-plane distance split into whole and
+   // fractional units. A rounded half-float eye distance alone would move
+   // the reflected ray sideways every few pixels at an oblique angle.
+   let plane=max(0.,dot(pupilEye()-p,n))*64.;
+   return GBuffer(vec4f(max(color,vec3f(0)),1.),vec4f(n,dist),vec4f(reflectWeight,lobeWidth),
+                  vec4f(floor(plane),fract(plane),0.,-2.25));
+ }
+ return GBuffer(vec4f(max(color,vec3f(0)),1.),vec4f(n,dist),vec4f(reflectWeight*amount,lobeWidth),vec4f(response,share+responseClass));
 }`

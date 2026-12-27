@@ -5,3 +5,5 @@ web/walk.js
 *.zip
 .env*
 .DS_Store
+/.local/
+/tools/**/__pycache__/
