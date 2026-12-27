@@ -1,0 +1,17 @@
+{
+  "name": "french-108",
+  "version": "1.0.0",
+  "dependencies": {
+    "three": "0.180.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  },
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/main.js --format=esm --bundle --target=es2022 --minify --legal-comments=inline --outfile=web/walk.js --define:__PAGES__=true",
+    "build:original": "esbuild src/main.js --format=esm --bundle --target=es2022 --minify --legal-comments=inline --outfile=web/walk.js --define:__PAGES__=false",
+    "start": "node serve.mjs"
+  }
+}

@@ -1,0 +1,7 @@
+node_modules/
+web/house/
+web/album/
+web/walk.js
+*.zip
+.env*
+.DS_Store
