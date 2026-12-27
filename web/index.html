@@ -6,10 +6,10 @@
 <meta name="theme-color" content="#29241f">
 <title>法式 108㎡</title>
 <meta name="description" content="走进一套法式住宅，自由切换早晨、正午和傍晚。开启雨天，走到玻璃前看水珠合流，或浏览 22 张室内图册。">
-<link rel="stylesheet" href="interior.css?v=108-2">
+<link rel="stylesheet" href="interior.css?v=108-3">
 <link rel="icon" type="image/svg+xml" href="arch.svg">
 <link rel="preload" as="image" href="album/living.jpg" fetchpriority="high">
-<script type="module" src="walk.js"></script>
+<script type="module" src="walk.js?v=108-3"></script>
 </head>
 <body>
 <main>
@@ -91,7 +91,8 @@
 <p id="pixelInfo"></p>
 <p id="detailStatus"></p>
 <button id="capture" title="保存实时漫游画面 · P" aria-label="保存当前画面"><i data-i="photo"></i><span>保存当前画面</span><small id="framePixels">PNG</small></button>
-<footer><span id="mode">Three.js</span><button id="standard">恢复默认</button></footer></dialog>
+<footer><span id="mode">Three.js</span><button id="standard">恢复默认</button></footer>
+<div id="cacheTools" hidden><span role="status" id="cacheNote">清除后下次需重新载入</span><button id="clearScene">清除模型缓存</button></div></dialog>
 <dialog id="guide" aria-labelledby="helptitle">
 <div class="title"><h2 id="helptitle">在家里走走</h2><button class="close" aria-label="关闭"><i data-i="close"></i></button></div>
 <dl>

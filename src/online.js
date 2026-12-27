@@ -1,6 +1,6 @@
 // HTTPS delivery uses AVIF only on the wire. Re-encode decoded tiles in place
 // on WebGPU. No 8K RGBA texture array, no CPU readback and no reduced frame.
-import {readScene} from './load.js'
+import {readScene,readAhead} from './load.js'
 const compressor=`
 @group(0) @binding(0) var src:texture_2d<f32>;
 @group(0) @binding(1) var<storage,read_write> blocks:array<u32>;
@@ -154,10 +154,11 @@ export async function onlineTextures(g,signal,create,group,pipes){
  async function convert(jobs,report){
    // Keep compressed bytes in flight. Limit decoded RGBA staging to two
    // adjacent images so AVIF does not expand into an entire CPU atlas.
-   let next=0,ready=0
+   let next=0,ready=0,start=2
    const worker=async()=>{
       while(next<jobs.length&&!signal.aborted){
          const job=jobs[next++]
+         while(start<jobs.length&&start<next+5)readAhead(jobs[start++].name,signal)
          const image=await bitmap(job)
          await write(job,image)
          report(++ready/jobs.length)

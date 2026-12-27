@@ -1,7 +1,7 @@
 import {buildLibrary} from './loom.js'
 import {refitPipelines,opticalMotion} from './refit.js'
 import {buildCloth} from './touch.js'
-import {readScene,meshReader,webDelivery} from './load.js'
+import {readScene,meshReader,webDelivery,readAhead} from './load.js'
 import {onlineTextures} from './online.js'
 import * as T from 'three'
 import {WebGPURenderer} from 'three/webgpu'
@@ -273,6 +273,8 @@ async function initialize({device:g,format,phone,nativeBC,native8,progress,signa
  const linear=g.createSampler(sampler),filter=g.createSampler({magFilter:'linear',minFilter:'linear'})
  const largeSky=nativeBC&&g.limits.maxTextureDimension2D>=16384
  const portable=webDelivery?await onlineTextures(g,signal,newBuffer,group,pipes):null
+ readAhead('sun-surfaces-pack.bin',signal)
+ if(!phone)readAhead('motion-rays-pack.bin',signal)
  const env=portable?await portable.sky(largeSky,v=>progress(.08+.027*v,'还原窗景与环境光')):await cameraSky(g,request,largeSky,progress)
  const skyMap=env.createView()
  const tex=(file,size,c,color)=>mipArray(g,pipes,file,size,c,color,signal,file==='fine-color.bin'?v=>progress(.14+.05*v,'载入高清材质'):null)
@@ -345,6 +347,7 @@ async function initialize({device:g,format,phone,nativeBC,native8,progress,signa
  if(layoutError)throw Error('资源绑定 '+layoutError.message)
  g.pushErrorScope('validation')
  progress(.316,'载入早晨、正午与傍晚的反弹光')
+ readAhead('sun-rays-pack.bin',signal)
  const sunOffsets=await request('sun-offsets.json')
  let transport=new Uint32Array(await request('sun-surfaces-pack.bin'))
  if(sunOffsets.length!==mesh.length+1||transport.length!==3*sunOffsets.at(-1))throw Error('日照数据与室内网格不匹配')
@@ -370,7 +373,7 @@ async function initialize({device:g,format,phone,nativeBC,native8,progress,signa
       progress(.32+.61*(++ready)/mesh.length,phone?'载入移动版场景':'载入室内模型')
    }
  }
- await Promise.all(Array.from({length:phone?3:6},queue))
+ await Promise.all(Array.from({length:webDelivery?(phone?5:9):(phone?3:6)},queue))
  transport=null
  progress(.95,'计算窗影与反射')
  const depthPass=view=>({view,depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'store'})

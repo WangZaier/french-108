@@ -2,7 +2,7 @@ import * as T from 'three'
 import {startWebGPU} from './gpu.js'
 import {navigation,region} from './paths.js'
 import {by,icon,rooms,extra,pinPoints,drawPlan} from './view.js'
-import {readScene,received,webDelivery} from './load.js'
+import {readScene,received,reusedBytes,webDelivery,cachePresent,forgetScene} from './load.js'
 import {initialClimate,lighting} from './climate.js'
 const canvas=by('view'),options=new URLSearchParams(location.search)
 const phone=matchMedia('(pointer: coarse) and (max-width: 1100px)').matches
@@ -51,15 +51,19 @@ function tips(str,ms=3200){
  clearTimeout(tipId);by('hint').textContent=str
  if(ms)tipId=setTimeout(()=>by('hint').textContent='',ms)
 }
-function load(value,msg){
+let taskProgress=0,taskName=''
+function load(value=taskProgress,msg=taskName){
  if(!by('recovery').hidden)return
+ taskProgress=value;taskName=msg
  if(webDelivery&&value<.99){
     const approx=phone?578:options.get('materials')==='standard'?618:886
     value=Math.max(value*.36,Math.min(.94,received()/(approx*1e6)*.9+value*.05))
  }
  value=Math.max(by('loader').querySelector('progress').value,value)
  by('loader').querySelector('progress').value=value
- by('state').textContent=msg+'  '+Math.round(value*100)+'%'
+ const label=msg+'  '+Math.round(value*100)+'%'
+ if(by('state').textContent!==label)by('state').textContent=label
+ if(by('photos').open&&!interactive&&webDelivery)photoAction()
 }
 function release(){
   gpu?.cloth.release()
@@ -99,6 +103,7 @@ function fail(e){
  by('loader').querySelector('progress').hidden=true
  by('state').textContent='漫游暂时无法显示。'+String(e?.message||e).slice(0,228)
  by('recovery').hidden=false;by('albumOnly').hidden=!deck
+ if(by('photos').open)photoAction()
  const tier=options.get('materials')
  by('lessMemory').hidden=!navigator.gpu||phone||tier==='standard'||!deck
  by('lessMemory').textContent=tier==='4k'?'使用标准材质':'使用 4K 材质'
@@ -356,6 +361,14 @@ function modal(key){
  if(key==='navigator')by('planArrow').setAttribute('transform',previousArrow)
  by(key).showModal();detailFeedback()
 }
+function photoAction(){
+ const action=by('enterRoom')
+ const loading=webDelivery&&!interactive&&!startingWithPhoto&&by('recovery').hidden
+ action.hidden=!loading&&!interactive&&!startingWithPhoto
+ action.disabled=loading
+ const text=loading?'漫游 '+Math.round(100*by('loader').querySelector('progress').value)+'%':'进入漫游'
+ if(action.textContent!==text)action.textContent=text
+}
 function showPhoto(k){
  let i=typeof k==='string'?entryList.indexOf(k):k
  if(!Number.isFinite(i))i=0
@@ -365,7 +378,7 @@ function showPhoto(k){
  by('still').alt=label+' · Cycles 室内渲染';by('still').src=url
  by('counter').textContent='Cycles 图册　'+(photo+1)+' / '+entryList.length
  by('savePhoto').href=url;by('sceneName').textContent=label
- by('enterRoom').hidden=!interactive&&!startingWithPhoto
+ photoAction()
  if(!current())modal('photos')
 }
 function circuit(){
@@ -736,10 +749,20 @@ async function init(){
  if(webDelivery){
     by('transfer').hidden=false
     by('lookFirst').href='./?album='+(k==='window'?'living':k)+'&weather='+climate.weather+'&time='+climate.time
+    by('lookFirst').onclick=e=>{
+       if(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return
+       e.preventDefault()
+       showPhoto(k==='window'?'living':k)
+    }
     const counter=by('received')
     loadingMeter=setInterval(()=>{
        const bytes=received()
-       if(bytes>0)counter.textContent='已载入 '+Math.round(bytes/1e6)+' MB'
+       if(bytes>0){
+          const local=Math.floor(reusedBytes()/1e6)
+          const detail='已载入 '+Math.round(bytes/1e6)+' MB'+(local?'，复用 '+local+' MB':'')
+          if(counter.textContent!==detail)counter.textContent=detail
+          load()
+       }
     },450)
  }
  gpu=await startWebGPU(canvas,phone,load,fail)
@@ -748,11 +771,29 @@ async function init(){
  by('mode').textContent='WebGPU · '+source+' · '+(gpu.skyWidth/1024)+'K 环境图'
  load(.99,'进入'+(k==='window'?panePose.title:deck[k].title))
  interactive=true
+ if(by('photos').open)photoAction()
  before=performance.now()
  tick(before)
  await gpu.renderer.backend.device.queue.onSubmittedWorkDone()
  if(!interactive)return
- by('loader').hidden=true;by('controls').hidden=false;canvas.focus({preventScroll:true})
+ by('loader').hidden=true;by('controls').hidden=false
+ if(webDelivery)cachePresent().then(available=>{
+    if(!available)return
+    by('cacheTools').hidden=false
+    const clear=by('clearScene')
+    clear.onclick=async()=>{
+       clear.disabled=true
+       try{
+          await forgetScene()
+          by('cacheNote').textContent='已清除，当前漫游可继续'
+          clear.hidden=true
+       }catch{
+          by('cacheNote').textContent='暂时无法清除，请重试'
+          clear.disabled=false
+       }
+    }
+ })
+ if(!current())canvas.focus({preventScroll:true})
  if(options.has('walk')&&rooms.includes(options.get('walk'))){const next=options.get('walk');switchTo(next,true)}
  else tips(phone?'拖动画面环顾，长按织物轻拉':'W A S D 行走　·　拖动环顾　·　按 B 吹风　·　按 G 轻拉',5100)
 }
