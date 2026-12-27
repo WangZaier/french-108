@@ -104,7 +104,7 @@ dl{display:grid;grid-template-columns:3.2em auto;gap:14px 10px;margin:20px 0 9px
 @media(max-width:760px),(max-height:530px){
  .brand span,.tools span:not(.divider),#gallery span,#reset,.dock .divider,#destination{display:none}
  .brand{gap:6px}.brand h1{font-size:17px}.brand img{width:27px;height:30px}
- .tools,.dock{padding:2px;gap:0;border-radius:12px}.tools button{min-width:37px;padding:0 7px;min-height:39px}
+ .tools,.dock{padding:2px;gap:0;border-radius:12px}
  .tools .divider{margin:0}
  #minimap{width:93px;height:106px;gap:0;padding:5px}#tiny{height:81px}.mapword{font-size:11px}.mapword i{display:none}
  #pad{width:108px}
@@ -135,14 +135,12 @@ dl{display:grid;grid-template-columns:3.2em auto;gap:14px 10px;margin:20px 0 9px
 #view.pulling{cursor:grabbing}
 #hint{pointer-events:none}
 @media(max-width:490px){
- .brand{gap:4px}.brand h1{font-size:16px;letter-spacing:.02em}
- .tools button{min-width:34px;padding-inline:5px}
+ .brand{gap:6px}.brand h1{font-size:16px;letter-spacing:.02em}
  #macros{gap:4px;padding:6px 0}
  #macros span{margin-inline:1px 5px}
  #macros button{padding-inline:4px}
  #hint{max-width:90vw;white-space:normal;text-align:center}
 }
-@media(max-width:368px){header .brand h1{display:none}.tools button{min-width:36px}}
 @media(min-width:571px) and (max-height:750px){
  #navigator{padding:12px 19px;max-height:95dvh}
  #navigator .title{padding-bottom:4px}
@@ -204,9 +202,33 @@ dl{display:grid;grid-template-columns:3.2em auto;gap:14px 10px;margin:20px 0 9px
 #rainPause i,#rainPause svg{width:16px;height:16px}
 #visitWindow{display:flex;justify-content:start;gap:9px;width:100%;font-size:14px;font-weight:600;color:var(--brown);border-top:1px solid var(--trim);border-radius:0;min-height:46px;padding:5px 3px 0}
 #visitWindow i:last-child{margin-left:auto}
-@media(max-width:880px),(max-height:530px){.tools span:not(.divider),#conditions i:last-child{display:none}.tools button{min-width:38px;padding-inline:7px}.tools{padding:3px;gap:0}.tools .divider{margin:0}}
-@media(max-width:490px){header{gap:5px}.tools button{min-width:33px;padding:0 6px}.brand h1{font-size:14px;letter-spacing:0}header .brand img{display:none}header .brand h1{display:inline}}
-@media(max-width:370px){.tools #full{display:none}.tools button{min-width:34px}}
-@media(max-width:340px){header .brand h1{font-size:13px}.tools button{min-width:31px}.choices label{font-size:13px}}
-@media(max-height:478px){#climate{padding-top:11px;inset-block-start:calc(var(--space) + 51px)}#climate fieldset{margin-bottom:10px}#climate legend{margin-bottom:5px}.choices label{min-height:39px}#climate .solarLine{margin-top:-6px}}
+@media(max-width:880px),(max-height:530px),(pointer:coarse){
+ .tools,.dock{padding:3px;gap:0}.tools .divider{margin:0}
+ .tools button,.dock button,#rainPause,#climate .choices label{min-width:44px;min-height:44px}
+}
+@media(max-width:880px),(max-height:530px){
+ .tools span:not(.divider),#conditions i:last-child{display:none}
+ .tools button{padding-inline:7px}
+}
+@media(min-width:610px) and (max-width:880px){
+ .tools #conditionsText{display:inline}
+}
+@media(max-width:500px){
+ header{align-items:start;justify-content:end}
+ header .brand{position:absolute;left:0;top:0;height:44px}
+ .tools{position:relative;margin-top:54px}
+ .tools #conditions{position:absolute;bottom:calc(100% + 10px);right:-1px;padding-inline:13px;border-radius:24px;background:#29241fed;box-shadow:0 1px 9px #20161136;border:1px solid #ffffff32}
+ .tools #conditionsText,#conditions i:last-child{display:inline-flex}
+ .tools #conditions[aria-expanded=true]{background:#403328;border-color:var(--brass)}
+ #conditions+.divider{display:none}
+ #climate{inset-block-start:calc(max(var(--space),env(safe-area-inset-top)) + 54px);width:min(322px,100vw - max(var(--space),env(safe-area-inset-left)) - max(var(--space),env(safe-area-inset-right)))}
+ #climate .solarLine{gap:8px;flex-wrap:wrap}
+}
+@media(max-width:360px){
+ header .brand img,#gallery span{display:none}
+ .choices label{font-size:13px}
+ .dock button{padding-inline:5px}
+ #climate{padding-inline:13px}
+}
+@media(max-height:478px){#climate{padding-top:11px;inset-block-start:calc(max(var(--space),env(safe-area-inset-top)) + 56px)}#climate fieldset{margin-bottom:10px}#climate legend{margin-bottom:5px}#climate .solarLine{margin-top:-6px}}
 @media(forced-colors:active){.choices label:has(:checked){border:3px solid Highlight}.choices label:has(:focus-visible){outline-color:Highlight}}
