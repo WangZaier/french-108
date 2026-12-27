@@ -4,6 +4,16 @@
 
 这是一套用 Three.js、WebGPU 和 WGSL 实现的全屋建模与实时光线追踪实验。从客厅走到生活阳台，换一次天色，靠近玻璃看雨水汇合。也可以打开微风，或用手轻拉床上的针织毯。
 
+[![正午，阳光穿过阳台和帘纱照进客厅](images/living.webp)](https://wangzaier.github.io/french-108/)
+
+| [早晨的主卧](https://wangzaier.github.io/french-108/?room=main&weather=sunny&time=morning) | [傍晚的餐厅](https://wangzaier.github.io/french-108/?room=table&weather=rain&time=evening) |
+| --- | --- |
+| ![床品和衣柜上的斜阳](images/bedroom.webp) | ![橱柜灯与窗外的暮色](images/dining.webp) |
+| [南窗一角](https://wangzaier.github.io/french-108/?room=cove&weather=sunny&time=morning) | [正午的雨窗](https://wangzaier.github.io/french-108/?room=window&weather=rain&time=noon) |
+| ![披毯、茶杯与南窗](images/cove.webp) | ![雨珠折射山景和窗边光线](images/rain.webp) |
+
+以上画面均从网页超清模式导出，缩小为 WebP 供预览。点机位名称可在对应天气下开始漫游。
+
 ## 怎么看
 
 建议在有独立显卡、支持硬件 WebGPU 的桌面 Chrome 中打开。在线版首次进入会按设备读取数百 MB 的场景，建议连接 Wi-Fi。看到摇杆和房间选择器后即可行走。显存紧张时可选 [4K 材质](https://wangzaier.github.io/french-108/?materials=4k&quality=2) 或 [标准材质](https://wangzaier.github.io/french-108/?materials=standard&quality=1)。无可用 WebGPU 的设备可以直接看图册。
